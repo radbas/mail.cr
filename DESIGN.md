@@ -261,7 +261,7 @@ MIME defines no errors, because it is lenient by design.
 4. **IMAP core:** parser, encoder, UTF-7, types, client with reader fiber and events, base commands, IDLE.
 5. **IMAP client-app extensions:** SPECIAL-USE, UIDPLUS, MOVE, ENABLE, ID, NAMESPACE, CONDSTORE/QRESYNC, section/partial/BINARY streaming.
 6. **MIME client helpers:** reply/forward, format=flowed, the malformed corpus and hardening.
-7. **Docs:** README usage, API docs (`crystal docs`).
+7. **Docs:** README, guides in `guide/`, API docs (`crystal docs`).
 
 ## 10. Later (only on real demand)
 
