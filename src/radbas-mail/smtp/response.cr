@@ -90,4 +90,30 @@ module Radbas::Mail::SMTP
       response.code
     end
   end
+
+  # Raised by `Client#send` when recipients were refused and the transaction was aborted:
+  # with `partial: false` when any recipient was refused, otherwise when all were.
+  # `response` is the first refusal.
+  class RecipientsError < ResponseError
+    # Each refused recipient with the server's reply.
+    getter rejected : Hash(String, Response)
+
+    def initialize(@rejected : Hash(String, Response))
+      super(@rejected.first_value)
+      @message = "SMTP recipients refused: #{@rejected.join(", ") { |rcpt, response| "<#{rcpt}> #{response}" }}"
+    end
+  end
+
+  # The outcome of `Client#send`.
+  struct SendResult
+    # The server's final reply to the message data.
+    getter response : Response
+
+    # Each refused recipient with the server's reply. Only `partial: true` delivers with
+    # refused recipients, so it is empty otherwise.
+    getter rejected : Hash(String, Response)
+
+    def initialize(@response : Response, @rejected : Hash(String, Response) = {} of String => Response)
+    end
+  end
 end

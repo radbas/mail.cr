@@ -161,12 +161,19 @@ module Radbas::Mail::SMTP
     #   IO pass `eight_bit: true`; `nil` detects it for `String`/`Bytes` and means `false` for IO.
     # - `SMTPUTF8` is sent if an address is non-ASCII and the server supports it.
     #
-    # If a reply in the transaction (MAIL, any RCPT, DATA) is not the expected one, the
-    # transaction is aborted with RSET and `ResponseError` is raised; no partial delivery
-    # to the accepted recipients happens. Raises `ArgumentError` for addresses containing
-    # CR, LF, NUL, `<` or `>`, an empty recipient or no recipients.
+    # Every recipient is tried. By default a refused recipient aborts the transaction with
+    # RSET and raises `RecipientsError`, which lists every refused recipient; nobody gets
+    # the message. With `partial: true` the message goes to the accepted recipients and
+    # the refused ones are returned in `SendResult#rejected`; only when all are refused is
+    # `RecipientsError` raised. Each refusal keeps its `Response`, so a transient (4xx)
+    # one can be retried later, addressed to the refused recipients only.
+    #
+    # If MAIL, DATA or the final reply fails, or a RCPT gets 421 (the server is closing),
+    # the transaction is aborted with RSET and `ResponseError` is raised. Raises
+    # `ArgumentError` for addresses containing CR, LF, NUL, `<` or `>`, an empty recipient
+    # or no recipients.
     def send(from : String, recipients : Enumerable(String), data : String | Bytes | IO,
-             eight_bit : Bool? = nil) : Response
+             eight_bit : Bool? = nil, partial : Bool = false) : SendResult
       check_address(from)
       to = recipients.to_a
       raise ArgumentError.new("No recipients") if to.empty?
@@ -189,10 +196,23 @@ module Radbas::Mail::SMTP
 
       begin
         expect(exchange("MAIL FROM:<#{from}>#{params}"), 250)
-        to.each { |rcpt| expect(exchange("RCPT TO:<#{rcpt}>"), 250, 251) }
+        rejected = {} of String => Response
+        accepted = 0
+        to.each do |rcpt|
+          response = exchange("RCPT TO:<#{rcpt}>")
+          raise ResponseError.new(response) if response.code == 421
+          if response.code.in?(250, 251)
+            accepted += 1
+          else
+            rejected[rcpt] = response
+          end
+        end
+        if !rejected.empty? && (!partial || accepted == 0)
+          raise RecipientsError.new(rejected)
+        end
         expect(exchange("DATA"), 354)
         write_data(io)
-        expect(read_response, 250)
+        SendResult.new(expect(read_response, 250), rejected)
       rescue ex : ResponseError
         abort_transaction
         raise ex

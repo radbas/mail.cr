@@ -7,6 +7,8 @@ Everything raised derives from `Radbas::Mail::Error`:
 - `AuthenticationError`: login or SASL failure.
 - `SMTP::ResponseError`: the server refused a command. `code` and `response` hold the reply, including the enhanced
   status code if there is one.
+- `SMTP::RecipientsError`: a `ResponseError` raised when `send` aborts because recipients were refused. `rejected`
+  maps each refused address to its reply.
 - `IMAP::CommandError`: a tagged NO or BAD. `response` holds the status, response code and text. The session stays
   usable.
 

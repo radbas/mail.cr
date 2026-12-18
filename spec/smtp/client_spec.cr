@@ -254,8 +254,9 @@ describe SMTP::Client do
         s.expect "."
         s.send "250 2.0.0 OK queued as 1234"
       end
-      response = smtp.send("john@example.com", ["jane@example.com", "joe@example.com"], data)
-      response.lines.should eq(["2.0.0 OK queued as 1234"])
+      result = smtp.send("john@example.com", ["jane@example.com", "joe@example.com"], data)
+      result.response.lines.should eq(["2.0.0 OK queued as 1234"])
+      result.rejected.should be_empty
       server.finish
     end
 
@@ -339,7 +340,7 @@ describe SMTP::Client do
       server.finish
     end
 
-    it "raises ResponseError and resets when a recipient is rejected" do
+    it "tries every recipient, then resets and raises RecipientsError when any is refused" do
       smtp, server = smtp_client([] of String) do |s|
         s.expect "MAIL FROM:<john@example.com>"
         s.send "250 OK"
@@ -347,16 +348,75 @@ describe SMTP::Client do
         s.send "250 OK"
         s.expect "RCPT TO:<nobody@example.com>"
         s.send "550 5.1.1 User unknown"
+        s.expect "RCPT TO:<joe@example.com>"
+        s.send "450 4.2.1 Mailbox busy"
         s.expect "RSET"
         s.send "250 OK"
         s.expect "NOOP"
         s.send "250 OK"
       end
-      error = expect_raises(SMTP::ResponseError, /550 5.1.1 User unknown/) do
+      error = expect_raises(SMTP::RecipientsError, /<nobody@example.com> 550 5.1.1 User unknown, <joe@example.com> 450/) do
         smtp.send("john@example.com", ["jane@example.com", "nobody@example.com", "joe@example.com"], "Hi")
       end
+      error.rejected.keys.should eq(["nobody@example.com", "joe@example.com"])
+      error.rejected["joe@example.com"].transient_failure?.should be_true
       error.response.enhanced_code.should eq("5.1.1")
       smtp.noop
+      server.finish
+    end
+
+    it "delivers to the accepted recipients with partial: true" do
+      smtp, server = smtp_client([] of String) do |s|
+        s.expect "MAIL FROM:<john@example.com>"
+        s.send "250 OK"
+        s.expect "RCPT TO:<jane@example.com>"
+        s.send "250 OK"
+        s.expect "RCPT TO:<nobody@example.com>"
+        s.send "550 5.1.1 User unknown"
+        s.expect "DATA"
+        s.send "354 Go ahead"
+        s.expect "Hi"
+        s.expect "."
+        s.send "250 OK"
+      end
+      result = smtp.send("john@example.com", ["jane@example.com", "nobody@example.com"], "Hi", partial: true)
+      result.response.code.should eq(250)
+      result.rejected.keys.should eq(["nobody@example.com"])
+      result.rejected["nobody@example.com"].code.should eq(550)
+      server.finish
+    end
+
+    it "raises RecipientsError with partial: true when all recipients are refused" do
+      smtp, server = smtp_client([] of String) do |s|
+        s.expect "MAIL FROM:<john@example.com>"
+        s.send "250 OK"
+        s.expect "RCPT TO:<nobody@example.com>"
+        s.send "550 5.1.1 User unknown"
+        s.expect "RCPT TO:<nobody@example.com>"
+        s.send "550 5.1.1 User unknown"
+        s.expect "RSET"
+        s.send "250 OK"
+      end
+      error = expect_raises(SMTP::RecipientsError) do
+        smtp.send("john@example.com", ["nobody@example.com", "nobody@example.com"], "Hi", partial: true)
+      end
+      error.rejected.keys.should eq(["nobody@example.com"])
+      server.finish
+    end
+
+    it "stops at a 421 reply to RCPT" do
+      smtp, server = smtp_client([] of String) do |s|
+        s.expect "MAIL FROM:<john@example.com>"
+        s.send "250 OK"
+        s.expect "RCPT TO:<jane@example.com>"
+        s.send "421 4.3.2 Shutting down"
+        s.expect "RSET"
+        s.send "250 OK"
+      end
+      error = expect_raises(SMTP::ResponseError, /421/) do
+        smtp.send("john@example.com", ["jane@example.com", "joe@example.com"], "Hi", partial: true)
+      end
+      error.should_not be_a(SMTP::RecipientsError)
       server.finish
     end
 

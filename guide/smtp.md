@@ -46,8 +46,24 @@ The client adds the extensions the server supports:
 - `BODY=8BITMIME` when the data has 8-bit bytes. For an IO pass `eight_bit: true`.
 - `SMTPUTF8` when an address is not ASCII.
 
-`send` returns the final reply. If the server refuses MAIL, any RCPT or DATA, the transaction is reset and
-`SMTP::ResponseError` is raised: one rejected recipient aborts the whole send, and nothing is delivered to the others.
+`send` returns an `SMTP::SendResult` with the final reply in `response`. Every recipient is tried. By default, if the
+server refuses any of them, the transaction is reset and `SMTP::RecipientsError` is raised: nobody gets the message, and
+`rejected` maps each refused address to the server's reply.
+
+With `partial: true` the message goes to the accepted recipients, and the refused ones are returned in `rejected`.
+`RecipientsError` is raised only when all of them are refused:
+
+```crystal
+result = smtp.send(from, recipients, data, partial: true)
+result.rejected.each do |address, response|
+  puts "#{address}: #{response}" # response.transient_failure? means it may work later
+end
+```
+
+To retry after a partial send, address only the refused recipients, so the others don't get the message twice.
+
+If the server refuses MAIL, DATA or the message itself, or answers a RCPT with 421 (closing), the transaction is reset
+and `SMTP::ResponseError` is raised.
 
 ## Other commands
 

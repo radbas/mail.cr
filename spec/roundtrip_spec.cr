@@ -39,7 +39,7 @@ describe "build → send → append → parse" do
       s.send "250 2.0.0 queued"
     end
     smtp = SMTP::Client.new(smtp_server.connection, helo_domain: "client.example.com")
-    smtp.send(from, msg.envelope_recipients, data).code.should eq(250)
+    smtp.send(from, msg.envelope_recipients, data).response.code.should eq(250)
     smtp_server.finish
 
     imap_received = ""

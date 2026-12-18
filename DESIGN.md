@@ -70,7 +70,7 @@ The application glues the layers together, for example:
 
 ```crystal
 msg = MIME::Builder.build { ... }
-smtp.send(msg.envelope_from, msg.envelope_recipients, msg.to_s)
+smtp.send(msg.envelope_from.not_nil!, msg.envelope_recipients, msg.to_s) # envelope_from is nil without a sender
 ```
 
 ## 4. Modules
@@ -85,6 +85,7 @@ Radbas::Mail::Error
 ├── ProtocolError         # server sent something unparseable
 ├── AuthenticationError   # SASL failure
 ├── SMTP::ResponseError   # 4xx/5xx reply (carries the reply)
+│   └── SMTP::RecipientsError  # send aborted on refused recipients (carries each reply)
 └── IMAP::CommandError    # tagged NO/BAD (carries the response)
 ```
 
@@ -131,10 +132,10 @@ MIME defines no errors, because it is lenient by design.
 | `headers.cr` | Ordered, case-insensitive, multi-valued headers; folding/unfolding; parameters with RFC 2231 continuations |
 | `address.cr` | `Address(name, email)`; parse/format address lists, including groups |
 | `part.cr` | `Part`: headers + raw body or children; `content_type`, `charset`, `disposition`, `filename`, `content_id`, `decoded_body : Bytes`, `text : String` |
-| `message.cr` | `Message < Part`: typed accessors (subject, from, to, cc, date, message_id, in_reply_to, references); `text_body`, `html_body`, `attachments`, `find_by_content_id`; `envelope_from`, `envelope_recipients`; `to_s(io)` (CRLF, never writes Bcc) |
+| `message.cr` | `Message < Part`: typed accessors (subject, from, to, cc, date, message_id, in_reply_to, references); `text_body` and `html_body` (as `Part`, so charset and headers stay available), `attachments`, `find_by_content_id`; `envelope_from`, `envelope_recipients`; `to_s(io)` (CRLF, never writes Bcc) |
 | `builder.cr` | DSL that produces a `Message`: chooses the multipart structure (mixed / alternative / related) and the transfer encoding (7bit, QP or base64); adds Message-ID and Date |
 | `parser.cr` | `Message.parse(Bytes \| String)`: in-memory and lenient (bare LF, missing boundaries, 8-bit headers, unknown charsets); handles message/rfc822 |
-| `reply.cr` | `reply(message, all:, me:)` and `forward(message)` builders: In-Reply-To, References, `Re:`/`Fwd:` and the reply-all recipient set |
+| `reply.cr` | `reply(message, all:, me:)` and `forward(message)` return a pre-filled `Builder` (the app adds From and the body): In-Reply-To, References, `Re:`/`Fwd:` and the reply-all recipient set; a forward attaches the original as `message/rfc822` |
 | `flowed.cr` | Decodes `format=flowed` (RFC 3676) |
 
 - KISS: the parser works on in-memory bytes. To avoid loading large messages, a client app fetches sections over IMAP (§4.6) instead of parsing whole messages.
@@ -148,7 +149,7 @@ MIME defines no errors, because it is lenient by design.
   ```crystal
   SMTP::Client.open(host, port, tls:, helo_domain:) do |smtp|
     smtp.authenticate(SASL::Plain.new(user, pass))
-    smtp.send(from, recipients, data)  # data : String | Bytes | IO (streamed)
+    smtp.send(from, recipients, data)  # data : String | Bytes | IO (streamed); returns SendResult
   end
   ```
 
@@ -156,7 +157,7 @@ MIME defines no errors, because it is lenient by design.
   - When `tls: StartTLS` is set, the client upgrades the connection and then repeats EHLO.
   - DATA is dot-stuffed and streamed while copying from the IO.
   - Also: `rset`, `noop`, `quit`.
-  - Raises `SMTP::ResponseError` on 4xx/5xx replies.
+  - Raises `SMTP::ResponseError` on 4xx/5xx replies. Every RCPT is tried. By default any refused recipient aborts the transaction with RSET and raises `RecipientsError`, which lists all of them. With `partial: true` the message goes to the accepted recipients and `SendResult#rejected` lists the refused ones (the Jakarta Mail/MailKit model).
 - **Concurrency:** synchronous, one client per fiber, no internal fibers.
 - **Not responsible for:** MIME, retries, or saving to Sent. The app sends the same bytes with IMAP `append`.
 
@@ -174,14 +175,14 @@ MIME defines no errors, because it is lenient by design.
 
 #### Client API (grouped)
 
-- **Session:** `open(host, port, tls:)`, `capabilities`, `enable(*caps)`, `id(**fields)`, `login`, `authenticate(mechanism)`, `logout`, `namespace`.
+- **Session:** `open(host, port, tls:)`, which runs STARTTLS before the reader fiber starts (there is no public `starttls`); `capabilities`, `enable(*caps)`, `id(**fields)`, `login`, `authenticate(mechanism)`, `logout`, `namespace`.
 - **Mailboxes:** `list(ref, pattern)`, which carries SPECIAL-USE flags; `select` and `examine`, which accept CONDSTORE/QRESYNC parameters; `status`, `create`, `delete`, `rename`, `subscribe`, `unsubscribe`.
 - **Messages:**
   - `uid_search(criteria)`
   - `uid_fetch(set, items, changed_since: nil)`
   - `uid_fetch_section(uid, section, to : IO, partial: nil)`, which streams a BODY.PEEK[…] or BINARY[…] literal into `to`
   - `uid_store(set, flags, mode, unchanged_since: nil)`
-  - `uid_copy` and `uid_move` (with a COPY+STORE+EXPUNGE fallback), which return COPYUID
+  - `uid_copy` and `uid_move` (with a COPY+STORE+UID EXPUNGE fallback that requires UIDPLUS, because a plain EXPUNGE would also remove other deleted messages), which return COPYUID
   - `uid_expunge`
   - `append(mailbox, data, flags, date)`, which returns APPENDUID
 - **Push:** `idle(&block)` and `done`. The client re-issues IDLE automatically after 25 minutes.
@@ -198,7 +199,7 @@ MIME defines no errors, because it is lenient by design.
 - Every untagged response is also published to the `on_event { |event| }` callback as an `Event`:
   - `Exists`
   - `Expunge`
-  - `Vanished`
+  - `Vanished`, which carries a `SequenceSet` so a huge UID range is not expanded in memory
   - `FlagsChanged`
   - `Alert`
   - `Bye`
