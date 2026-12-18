@@ -1,0 +1,5 @@
+From: john@example.com
+Subject: Multipart without boundary
+Content-Type: multipart/mixed
+
+Just some text that cannot be split.

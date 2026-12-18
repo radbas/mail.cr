@@ -1,0 +1,13 @@
+From: john@example.com
+Subject: Missing closing boundary
+Content-Type: multipart/mixed; boundary=XYZ
+
+--XYZ
+Content-Type: text/plain
+
+First part.
+--XYZ
+Content-Type: text/plain; name=notes.txt
+Content-Disposition: attachment; filename=notes.txt
+
+Second part, never closed.

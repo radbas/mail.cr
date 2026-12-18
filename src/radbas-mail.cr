@@ -1,6 +1,6 @@
-# TODO: Write documentation for `Radbas::Mail`
+# A dependency-free mail library: SMTP, IMAP and MIME.
 module Radbas::Mail
   VERSION = "0.1.0"
-
-  # TODO: Put your code here
 end
+
+require "./radbas-mail/**"

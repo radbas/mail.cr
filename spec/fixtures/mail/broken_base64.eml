@@ -1,0 +1,7 @@
+From: john@example.com
+Subject: Broken base64
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+SGVsbG8g!!Sm9o
+biwgYnJva2Vu IGJhc2U2NA

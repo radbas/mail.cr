@@ -1,0 +1,294 @@
+require "./encoded_word"
+
+module Radbas::Mail::MIME
+  # An ordered, case-insensitive, multi-valued list of header fields.
+  #
+  # Values are stored unfolded and undecoded (encoded words stay encoded); typed,
+  # decoded access is provided by `Part` and `Message`.
+  class Headers
+    include Enumerable({String, String})
+
+    # Preferred maximum line length when folding (RFC 5322 §2.1.1).
+    LINE_LENGTH = 78
+
+    # Hard maximum line length (RFC 5322 §2.1.1).
+    MAX_LINE_LENGTH = 998
+
+    # RFC 2045 tspecials plus space and controls: characters that force a quoted string.
+    TSPECIALS = "()<>@,;:\\\"/[]?= \t"
+
+    def initialize
+      @fields = [] of {String, String}
+    end
+
+    # Parses a header block. Folded lines are unfolded, CRLF and bare LF are accepted and
+    # lines that are not fields are skipped with a warning.
+    def self.parse(text : String, warnings : Array(String)? = nil) : Headers
+      headers = new
+      text.each_line(chomp: true) do |line|
+        next if line.empty?
+        if line[0].in?(' ', '\t')
+          if headers.empty?
+            warnings.try &.<< "continuation line without field: #{line.strip}"
+          else
+            headers.append_to_last(line)
+          end
+        elsif colon = line.index(':')
+          headers.add(line[0, colon].strip, line[colon + 1..].strip)
+        else
+          warnings.try &.<< "header line without colon: #{line}"
+        end
+      end
+      headers
+    end
+
+    # The first value of field *name*, or `nil`.
+    def []?(name : String) : String?
+      @fields.find { |field| same?(field[0], name) }.try &.[1]
+    end
+
+    # The first value of field *name*. Raises `KeyError` if it is missing.
+    def [](name : String) : String
+      self[name]? || raise KeyError.new("Missing header: #{name}")
+    end
+
+    # Replaces all fields *name* with one field, at the position of the first one.
+    def []=(name : String, value : String) : String
+      if index = @fields.index { |field| same?(field[0], name) }
+        delete(name)
+        @fields.insert(index, {name, value})
+      else
+        @fields << {name, value}
+      end
+      value
+    end
+
+    # Appends a field, keeping existing fields with the same name.
+    def add(name : String, value : String) : self
+      @fields << {name, value}
+      self
+    end
+
+    # Removes all fields *name*.
+    def delete(name : String) : Nil
+      @fields.reject! { |field| same?(field[0], name) }
+    end
+
+    # All values of field *name*, in order.
+    def all(name : String) : Array(String)
+      @fields.compact_map { |field| field[1] if same?(field[0], name) }
+    end
+
+    def has_key?(name : String) : Bool
+      @fields.any? { |field| same?(field[0], name) }
+    end
+
+    # Yields each `{name, value}` pair in order.
+    def each(& : {String, String} ->) : Nil
+      @fields.each { |field| yield field }
+    end
+
+    def size : Int32
+      @fields.size
+    end
+
+    def empty? : Bool
+      @fields.empty?
+    end
+
+    # Writes all fields, folded, with CRLF line endings.
+    def to_s(io : IO) : Nil
+      write(io)
+    end
+
+    # Writes all fields except those named in *except* (case-insensitive).
+    def write(io : IO, except : Enumerable(String) = [] of String) : Nil
+      @fields.each do |name, value|
+        next if except.any? { |skip| same?(skip, name) }
+        io << Headers.fold("#{name}: #{value.gsub(/[\r\n]+/, ' ')}") << "\r\n"
+      end
+    end
+
+    # Folds a header line at whitespace so that lines stay within 78 characters where
+    # possible. Encoded words contain no whitespace, so they are never split. Lines that
+    # would still exceed the hard limit of 998 characters are broken anyway.
+    def self.fold(line : String) : String
+      return line if line.size <= LINE_LENGTH
+      lines = [] of String
+      minimum = (line.index(':') || 0) + 2
+      while line.size > LINE_LENGTH
+        cut = fold_point(line, minimum)
+        break unless cut
+        lines << line[0, cut]
+        line = line[cut..]
+        minimum = 1
+      end
+      lines << line
+      lines.join("\r\n") do |folded|
+        folded.size <= MAX_LINE_LENGTH ? folded : folded.scan(/.{1,#{MAX_LINE_LENGTH - 1}}/).join("\r\n ", &.[0])
+      end
+    end
+
+    # The last whitespace within the line length, else the first one after it; never one
+    # that would leave a whitespace-only line.
+    private def self.fold_point(line : String, minimum : Int32) : Int32?
+      first = line.index(/[^ \t]/) || return nil
+      minimum = Math.max(minimum, first + 1)
+      LINE_LENGTH.downto(minimum) { |i| return i if line[i].in?(' ', '\t') }
+      line.index(/[ \t]/, Math.max(minimum, LINE_LENGTH + 1))
+    end
+
+    # Splits a structured value like `text/plain; charset="utf-8"` into its main value
+    # and lowercased parameters. RFC 2231 continuations and charsets
+    # (`filename*0*=utf-8''…`) and RFC 2047 encoded words in values are decoded.
+    def self.parse_parameters(value : String, warnings : Array(String)? = nil) : {String, Hash(String, String)}
+      items = split_unquoted(value, ';')
+      main = items.shift.strip
+      plain = {} of String => String
+      extended = {} of String => Array({Int32, Bool, String})
+      items.each do |item|
+        name, eq, raw = item.partition('=')
+        name = name.strip.downcase
+        next if name.empty? || eq.empty?
+        raw = unquote(raw.strip)
+        if match = name.match(/\A([^*]+)\*(\d+)?(\*)?\z/)
+          (extended[match[1]] ||= [] of {Int32, Bool, String}) << {match[2]?.try(&.to_i) || 0, match[2]?.nil? || !match[3]?.nil?, raw}
+        else
+          plain[name] ||= EncodedWord.decode(raw, warnings)
+        end
+      end
+      extended.each { |name, segments| plain[name] = join_rfc2231(segments, warnings) }
+      {main, plain}
+    end
+
+    # Builds a structured value from *main* and parameters. Values are sent as tokens or
+    # quoted strings when they are short ASCII, otherwise as RFC 2231 UTF-8 (with
+    # continuations for long values).
+    def self.format_parameters(main : String, parameters : Hash(String, String) | Array({String, String})) : String
+      String.build do |io|
+        io << main
+        parameters.each do |name, value|
+          io << ";"
+          format_parameter(io, name, value)
+        end
+      end
+    end
+
+    private def self.format_parameter(io : IO, name : String, value : String) : Nil
+      if value.ascii_only? && value.size <= 60 && value.each_char.none?(&.ascii_control?)
+        io << ' ' << name << '='
+        if !value.empty? && value.each_char.none? { |char| TSPECIALS.includes?(char) }
+          io << value
+        else
+          io << '"' << value.gsub(/(["\\])/, "\\\\\\1") << '"'
+        end
+        return
+      end
+      encoded = "utf-8''" + percent_encode(value)
+      if encoded.size <= 60
+        io << ' ' << name << "*=" << encoded
+        return
+      end
+      # Split into continuations of at most 60 characters without breaking a %XX escape.
+      chunks = [""]
+      encoded.scan(/%[0-9A-F]{2}|./) do |match|
+        chunks << "" if chunks[-1].size + match[0].size > 60
+        chunks[-1] += match[0]
+      end
+      chunks.each_with_index do |chunk, i|
+        io << ';' if i > 0
+        io << ' ' << name << '*' << i << "*=" << chunk
+      end
+    end
+
+    private def self.percent_encode(value : String) : String
+      String.build do |io|
+        value.each_byte do |byte|
+          char = byte.unsafe_chr
+          if char.ascii_alphanumeric? || "!#$&+-.^_`|~".includes?(char)
+            io << char
+          else
+            io << '%' << Encoding::HEX[byte >> 4] << Encoding::HEX[byte & 0x0F]
+          end
+        end
+      end
+    end
+
+    private def self.join_rfc2231(segments : Array({Int32, Bool, String}), warnings : Array(String)?) : String
+      charset = nil
+      bytes = IO::Memory.new
+      segments.sort_by!(&.[0])
+      segments.each do |index, encoded, raw|
+        if encoded
+          if index == 0 && (parts = raw.split('\'', 3)).size == 3
+            charset = parts[0]
+            raw = parts[2]
+          end
+          bytes.write(percent_decode(raw))
+        else
+          bytes << raw
+        end
+      end
+      Charset.decode(bytes.to_slice, charset, warnings)
+    end
+
+    private def self.percent_decode(raw : String) : Bytes
+      io = IO::Memory.new
+      bytes = raw.to_slice
+      i = 0
+      while i < bytes.size
+        high = bytes[i + 1]?.try(&.unsafe_chr.to_i?(16))
+        low = bytes[i + 2]?.try(&.unsafe_chr.to_i?(16))
+        if bytes[i] == '%'.ord && high && low
+          io.write_byte((high * 16 + low).to_u8)
+          i += 3
+        else
+          io.write_byte(bytes[i])
+          i += 1
+        end
+      end
+      io.to_slice
+    end
+
+    # Splits *value* at *separator*, ignoring separators inside quoted strings.
+    protected def self.split_unquoted(value : String, separator : Char) : Array(String)
+      items = [] of String
+      current = String::Builder.new
+      quoted = false
+      escaped = false
+      value.each_char do |char|
+        if escaped
+          escaped = false
+        elsif char == '\\' && quoted
+          escaped = true
+        elsif char == '"'
+          quoted = !quoted
+        elsif char == separator && !quoted
+          items << current.to_s
+          current = String::Builder.new
+          next
+        end
+        current << char
+      end
+      items << current.to_s
+    end
+
+    # Removes surrounding double quotes and backslash escapes; tolerates a missing
+    # closing quote.
+    protected def self.unquote(value : String) : String
+      return value unless value.starts_with?('"')
+      inner = value[1..]
+      inner = inner[0..-2] if inner.ends_with?('"') && !inner.ends_with?("\\\"")
+      inner.gsub(/\\(["\\])/, "\\1")
+    end
+
+    protected def append_to_last(line : String) : Nil
+      name, value = @fields[-1]
+      @fields[-1] = {name, value.empty? ? line.lstrip : value + line}
+    end
+
+    private def same?(a : String, b : String) : Bool
+      a.compare(b, case_insensitive: true) == 0
+    end
+  end
+end

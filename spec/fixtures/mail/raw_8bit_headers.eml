@@ -1,0 +1,6 @@
+From: J�rgen <juergen@example.com>
+To: john@example.com
+Subject: Grüße from raw UTF-8
+Content-Type: text/plain; charset=utf-8
+
+Hallo John, grüße!

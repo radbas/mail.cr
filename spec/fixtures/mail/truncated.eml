@@ -1,0 +1,15 @@
+From: john@example.com
+Subject: Truncated in transit
+Content-Type: multipart/mixed; boundary="outer"
+
+--outer
+Content-Type: text/plain; charset=us-ascii
+
+See attachment.
+--outer
+Content-Type: application/pdf; name="report.pdf"
+Content-Disposition: attachment; filename="report.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQgZmFrZSBwZGYgY29udGVudCAlUERGLTEuNCBmYWtlIHBkZiBjb250ZW50ICVQREYt
+MS40IGZha2UgcGRmIGNvbnRlbnQgJVBERi0xLjQgZmFrZSBwZGYgY29udGVudCAlUERGLTEuN

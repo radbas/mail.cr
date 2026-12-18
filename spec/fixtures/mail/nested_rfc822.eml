@@ -1,0 +1,30 @@
+From: John Doe <john@example.com>
+To: jane@example.com
+Subject: Fwd: Lunch
+Content-Type: multipart/mixed; boundary="outer"
+
+--outer
+Content-Type: text/plain; charset=us-ascii
+
+See the forwarded message.
+--outer
+Content-Type: message/rfc822
+Content-Disposition: attachment; filename="lunch.eml"
+
+From: Jane Roe <jane@example.com>
+To: john@example.com
+Subject: Lunch
+Message-ID: <lunch-1@example.com>
+Content-Type: multipart/alternative; boundary="inner"
+
+--inner
+Content-Type: text/plain; charset=us-ascii
+
+Lunch at noon?
+--inner
+Content-Type: text/html; charset=us-ascii
+
+<p>Lunch at noon?</p>
+--inner--
+
+--outer--

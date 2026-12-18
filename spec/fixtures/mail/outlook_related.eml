@@ -1,0 +1,41 @@
+From: "Doe, John" <john@example.com>
+To: "Roe, Jane" <jane@example.com>, Team: alice@example.com, bob@example.com;
+Subject: =?ks_c_5601-1987?B?vsiz58fPvLy/5A==?=
+Date: Thu, 13 Feb 2025 09:30 +0100
+Message-ID: <outlook-1@example.com>
+Content-Type: multipart/related;
+	type="multipart/alternative";
+	boundary="----=_NextPart_000_0001_01D0"
+
+This is a multipart message in MIME format.
+
+------=_NextPart_000_0001_01D0
+Content-Type: multipart/alternative;
+	boundary="----=_NextPart_001_0002_01D0"
+
+------=_NextPart_001_0002_01D0
+Content-Type: text/plain;
+	charset="iso-8859-1"
+Content-Transfer-Encoding: quoted-printable
+
+Caf=E9 =93quoted=94
+
+------=_NextPart_001_0002_01D0
+Content-Type: text/html;
+	charset="iso-8859-1"
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Caf=E9 =93quoted=94 <img src=3D"cid:image001.png@01D0"></p></body></html>
+
+------=_NextPart_001_0002_01D0--
+
+------=_NextPart_000_0001_01D0
+Content-Type: image/png;
+	name="image001.png"
+Content-Transfer-Encoding: base64
+Content-ID: <image001.png@01D0>
+
+iVBORw0KGgo=
+
+------=_NextPart_000_0001_01D0--
+

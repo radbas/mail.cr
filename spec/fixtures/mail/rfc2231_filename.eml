@@ -1,0 +1,18 @@
+From: john@example.com
+Subject: RFC 2231 filename
+Content-Type: multipart/mixed; boundary="sep"
+
+--sep
+Content-Type: text/plain
+
+Attached.
+--sep
+Content-Type: application/pdf
+Content-Disposition: attachment;
+ filename*0*=iso-8859-1'de'Gr%FC%DFe%20aus%20;
+ filename*1*=K%F6ln;
+ filename*2=".pdf"
+Content-Transfer-Encoding: base64
+
+JVBERg==
+--sep--

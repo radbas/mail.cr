@@ -1,0 +1,15 @@
+From: john@example.com
+Subject: Encoded word filename
+Content-Type: multipart/mixed; boundary="sep"
+
+--sep
+Content-Type: text/plain
+
+Attached.
+--sep
+Content-Type: application/octet-stream; name="=?UTF-8?B?QmVyaWNodCBmw7xyIErDpG5uZXIucGRm?="
+Content-Disposition: attachment; filename="=?UTF-8?B?QmVyaWNodCBmw7xyIErDpG5uZXIucGRm?="
+Content-Transfer-Encoding: base64
+
+AAEC
+--sep--

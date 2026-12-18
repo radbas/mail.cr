@@ -1,0 +1,8 @@
+From: john@example.com
+Subject: Broken quoted-printable
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: Quoted-Printable
+
+Gr=c3=bc=C3=9Fe =ZZ invalid escape,=20  
+soft =   
+break and 100% =3D done=

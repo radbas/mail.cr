@@ -1,0 +1,11 @@
+From: john@example.com
+Subject: Flowed text
+Content-Type: text/plain; charset=utf-8; format=flowed; delsp=yes
+
+This is a long para 
+graph that was wrapped.
+> Quoted text that was wrap 
+> ped as well.
+ From the stuffed line.
+-- 
+John
