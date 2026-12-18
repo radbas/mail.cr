@@ -67,7 +67,11 @@ describe MIME::Address do
     end
 
     it "round-trips through parse" do
-      addresses = [MIME::Address.new("Doe, Jöhn", "john@example.com"), MIME::Address.new("jane@example.com"), MIME::Address.new("Ünal (Ops)", "u@example.com")]
+      addresses = [
+        MIME::Address.new("Doe, Jöhn", "john@example.com"),
+        MIME::Address.new("jane@example.com"),
+        MIME::Address.new("Ünal (Ops)", "u@example.com"),
+      ]
       MIME::Address.parse_list(MIME::Address.format_list(addresses)).should eq(addresses)
     end
   end

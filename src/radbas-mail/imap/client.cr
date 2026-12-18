@@ -289,7 +289,7 @@ module Radbas::Mail::IMAP
     end
 
     # STATUS of a mailbox that need not be selected.
-    def status(mailbox : String, items : Array(String) = %w(MESSAGES UIDNEXT UIDVALIDITY UNSEEN)) : MailboxStatus
+    def status(mailbox : String, items : Array(String) = %w[MESSAGES UIDNEXT UIDVALIDITY UNSEEN]) : MailboxStatus
       untagged, _ = run do |encoder|
         encoder.atom("STATUS").mailbox(mailbox).list { items.each { |item| encoder.atom(item) } }
       end
@@ -370,7 +370,7 @@ module Radbas::Mail::IMAP
     # An error writing to `to` closes the connection, because the literal cannot be
     # skipped.
     def uid_fetch_section(uid : Int, section : String, to io : IO,
-                          partial : Tuple(Int, Int) | Range(Int32, Int32) | Nil = nil, binary : Bool = false) : Int64?
+                          partial : Tuple(Int, Int) | Range(Int32, Int32)? = nil, binary : Bool = false) : Int64?
       raise ArgumentError.new("Invalid section: #{section.inspect}") if section.includes?(']')
       name = binary ? "BINARY" : "BODY"
       origin = case partial

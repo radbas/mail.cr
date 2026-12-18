@@ -11,12 +11,16 @@ module Radbas::Mail::SASL
     end
 
     def initial_response : String?
-      "#{@authzid}\0#{@username}\0#{@password}"
+      credentials
     end
 
     # Used when the server did not accept an initial response and sent an empty challenge.
     def respond(challenge : String) : String
-      initial_response.not_nil!
+      credentials
+    end
+
+    private def credentials : String
+      "#{@authzid}\0#{@username}\0#{@password}"
     end
   end
 end

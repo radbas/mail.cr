@@ -132,7 +132,7 @@ module Radbas::Mail::MIME
     # The last whitespace within the line length, else the first one after it; never one
     # that would leave a whitespace-only line.
     private def self.fold_point(line : String, minimum : Int32) : Int32?
-      first = line.index(/[^ \t]/) || return nil
+      first = line.index(/[^ \t]/) || return
       minimum = Math.max(minimum, first + 1)
       LINE_LENGTH.downto(minimum) { |i| return i if line[i].in?(' ', '\t') }
       line.index(/[ \t]/, Math.max(minimum, LINE_LENGTH + 1))

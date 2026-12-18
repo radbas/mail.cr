@@ -79,6 +79,6 @@ module Radbas::Mail::MIME
   end
 
   private def self.without(addresses : Array(Address), emails : Set(String)) : Array(Address)
-    addresses.reject { |address| emails.includes?(address.email.downcase) }.uniq(&.email.downcase)
+    addresses.reject { |address| emails.includes?(address.email.downcase) }.uniq!(&.email.downcase)
   end
 end

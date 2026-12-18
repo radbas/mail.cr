@@ -13,31 +13,31 @@ EHLO_REPLY = [
 ]
 
 # Sends the greeting, expects EHLO and answers with `caps` as EHLO keywords.
-def smtp_handshake(s : FakeServer, caps : Array(String) = EHLO_REPLY[1..].map(&.byte_slice(4))) : Nil
-  s.send "220 mail.example.com ESMTP ready"
-  s.expect "EHLO localhost"
+def smtp_handshake(fake : FakeServer, caps : Array(String) = EHLO_REPLY[1..].map(&.byte_slice(4))) : Nil
+  fake.send "220 mail.example.com ESMTP ready"
+  fake.expect "EHLO localhost"
   lines = ["mail.example.com Hello"] + caps
   lines.each_with_index do |line, i|
-    s.send "250#{i == lines.size - 1 ? ' ' : '-'}#{line}"
+    fake.send "250#{i == lines.size - 1 ? ' ' : '-'}#{line}"
   end
 end
 
 # Like `FakeServer.new.script`, but closes the server socket when the script fails, so a
 # client waiting for a reply gets EOF instead of hanging.
 def fake_server(&script : FakeServer ->) : FakeServer
-  FakeServer.new.script do |s|
-    script.call(s)
+  FakeServer.new.script do |fake|
+    script.call(fake)
   rescue ex
-    s.close
+    fake.close
     raise ex
   end
 end
 
 # Runs `script` on a fake server and returns a client connected to it after the handshake.
 def smtp_client(caps : Array(String)? = nil, &script : FakeServer ->) : {SMTP::Client, FakeServer}
-  server = fake_server do |s|
-    caps ? smtp_handshake(s, caps) : smtp_handshake(s)
-    script.call(s)
+  server = fake_server do |fake|
+    caps ? smtp_handshake(fake, caps) : smtp_handshake(fake)
+    script.call(fake)
   end
   {SMTP::Client.new(server.connection), server}
 end

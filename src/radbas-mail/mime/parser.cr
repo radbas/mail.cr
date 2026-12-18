@@ -35,12 +35,13 @@ module Radbas::Mail::MIME
       header_end, body_start = split_header(data, problems)
       part.headers = Headers.parse(header_text(data[0, header_end], problems), problems)
       body = data[body_start..]
-      if part.multipart?
+      boundary = part.boundary if part.multipart?
+      if boundary
         if depth >= MAX_DEPTH
           problems << "nesting deeper than #{MAX_DEPTH} levels, not split"
           part.body = body
         else
-          split_multipart(part, body, part.boundary.not_nil!, depth, problems)
+          split_multipart(part, body, boundary, depth, problems)
         end
       else
         part.body = body
@@ -107,38 +108,43 @@ module Radbas::Mail::MIME
       chunks = [] of Bytes
       current = nil
       closed = false
-      search = 0
-      while index = find(body, delimiter, search)
-        search = index + 1
-        after = index + delimiter.size
-        close = body[after]? == '-'.ord && body[after + 1]? == '-'.ord
-        eol = body.index(LF, after) || body.size
-        rest = body[(close ? after + 2 : after)...eol]
-        next unless (index == 0 || body[index - 1] == LF) && rest.all? { |byte| byte == ' '.ord || byte == '\t'.ord || byte == CR }
+      while found = next_delimiter(body, delimiter, current || 0)
+        index, line_end, closed = found
         finish = Math.max(content_end(body, index), current || 0)
         if start = current
           chunks << body[start...finish]
         elsif index > 0
           part.preamble = String.new(body[0, finish])
         end
-        current = Math.min(eol + 1, body.size)
-        search = current
-        if close
-          closed = true
-          part.epilogue = String.new(body[current..]) if current < body.size
-          break
-        end
-      end
-      if !closed && (start = current)
-        chunks << body[start..]
-        problems << "missing closing boundary"
+        current = line_end
+        break if closed
       end
       if current.nil?
         problems << "no boundary delimiter found"
         chunks << body
+      elsif closed
+        part.epilogue = String.new(body[current..]) if current < body.size
+      else
+        chunks << body[current..]
+        problems << "missing closing boundary"
       end
       part.parts = chunks.map do |chunk|
         Part.new.tap { |child| fill(child, chunk, depth + 1) }
+      end
+    end
+
+    # The next delimiter line at or after `from`: its offset, the offset of the line
+    # after it, and whether it is the closing delimiter.
+    private def next_delimiter(body : Bytes, delimiter : Bytes, from : Int32) : {Int32, Int32, Bool}?
+      while index = find(body, delimiter, from)
+        after = index + delimiter.size
+        close = body[after]? == '-'.ord && body[after + 1]? == '-'.ord
+        eol = body.index(LF, after) || body.size
+        rest = body[(close ? after + 2 : after)...eol]
+        if (index == 0 || body[index - 1] == LF) && rest.all? { |byte| byte == ' '.ord || byte == '\t'.ord || byte == CR }
+          return {index, Math.min(eol + 1, body.size), close}
+        end
+        from = index + 1
       end
     end
 
@@ -152,7 +158,7 @@ module Radbas::Mail::MIME
 
     private def find(haystack : Bytes, needle : Bytes, from : Int32) : Int32?
       while from < haystack.size && (index = haystack.index(needle[0], from))
-        return nil if index + needle.size > haystack.size
+        return if index + needle.size > haystack.size
         return index if haystack[index, needle.size] == needle
         from = index + 1
       end

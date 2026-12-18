@@ -51,13 +51,13 @@ describe IMAP::BodyStructure do
     alternative.subtype.should eq("alternative")
     alternative.section.should eq("1")
     alternative.children.map(&.section).should eq(["1.1", "1.2"])
-    text = root.text_part.not_nil!
+    text = root.text_part.should_not(be_nil)
     text.section.should eq("1.1")
     text.params["charset"].should eq("UTF-8")
     text.encoding.should eq("quoted-printable")
     text.size.should eq(1234)
     text.lines.should eq(30)
-    root.html_part.not_nil!.section.should eq("1.2")
+    root.html_part.should_not(be_nil).section.should eq("1.2")
     pdf = root.attachments.first
     pdf.section.should eq("2")
     pdf.mime_type.should eq("application/pdf")
@@ -69,18 +69,18 @@ describe IMAP::BodyStructure do
 
   it "parses a Dovecot structure with an embedded message" do
     root = body(DOVECOT)
-    root.text_part.not_nil!.section.should eq("1")
+    root.text_part.should_not(be_nil).section.should eq("1")
     message = root.children[1]
     message.message?.should be_true
     message.section.should eq("2")
     message.lines.should eq(20)
-    message.envelope.not_nil!.subject.should eq("Hello")
-    message.envelope.not_nil!.to.map(&.email).should eq(["jane@example.org"])
-    inner = message.body.not_nil!
+    message.envelope.should_not(be_nil).subject.should eq("Hello")
+    message.envelope.should_not(be_nil).to.map(&.email).should eq(["jane@example.org"])
+    inner = message.body.should_not(be_nil)
     inner.subtype.should eq("related")
     inner.section.should eq("2")
     inner.children.map(&.section).should eq(["2.1", "2.2"])
-    root.find("2.2").not_nil!.mime_type.should eq("image/png")
+    root.find("2.2").should_not(be_nil).mime_type.should eq("image/png")
     root.find("2").should be(message)
     root.find("9").should be_nil
     root.attachments.should eq([message])
@@ -115,11 +115,14 @@ describe IMAP::BodyStructure do
     root.subtype.should eq("alternative")
     root.params.should be_empty
     root.children[1].params.should be_empty
-    root.html_part.not_nil!.section.should eq("2")
+    root.html_part.should_not(be_nil).section.should eq("2")
   end
 
   it "is lenient about NIL, empty and odd values" do
-    root = body(%((("text" "plain" () NIL NIL "7bit" 10)(NIL NIL ("name" NIL) NIL NIL NIL NIL NIL "INLINE" NIL NIL)("image" "jpeg" ("name" "photo.jpg") NIL NIL "base64" 99 NIL ("attachment" NIL) ("en" "de") "http://x"))))
+    root = body(<<-BODY.gsub("\n", ""))
+      (("text" "plain" () NIL NIL "7bit" 10)(NIL NIL ("name" NIL) NIL NIL NIL NIL NIL "INLINE" NIL NIL)
+      ("image" "jpeg" ("name" "photo.jpg") NIL NIL "base64" 99 NIL ("attachment" NIL) ("en" "de") "http://x"))
+      BODY
     root.subtype.should eq("mixed")
     root.children[0].lines.should be_nil
     odd = root.children[1]
@@ -141,7 +144,11 @@ end
 
 describe IMAP::Envelope do
   it "parses an envelope with NIL fields" do
-    envelope = IMAP::Envelope.from(value(%(("Tue, 8 Dec 2026 10:00:00 +0000" "=?UTF-8?Q?Gr=C3=BC=C3=9Fe?=" (("John Doe" NIL "john" "example.com")) NIL NIL ((NIL NIL "jane" "example.org")) NIL NIL "<parent@example.com>" "<id@example.com>"))))
+    envelope = IMAP::Envelope.from(value(<<-ENVELOPE.gsub("\n", "")))
+      ("Tue, 8 Dec 2026 10:00:00 +0000" "=?UTF-8?Q?Gr=C3=BC=C3=9Fe?="
+       (("John Doe" NIL "john" "example.com")) NIL NIL ((NIL NIL "jane" "example.org"))
+       NIL NIL "<parent@example.com>" "<id@example.com>")
+      ENVELOPE
     envelope.date.should eq("Tue, 8 Dec 2026 10:00:00 +0000")
     envelope.subject.should eq("=?UTF-8?Q?Gr=C3=BC=C3=9Fe?=")
     from = envelope.from.first
@@ -156,7 +163,10 @@ describe IMAP::Envelope do
   end
 
   it "flattens groups" do
-    envelope = IMAP::Envelope.from(value(%((NIL NIL NIL NIL NIL ((NIL NIL "friends" NIL)("John Doe" NIL "john" "example.com")(NIL NIL NIL NIL)("Jane" NIL "jane" "example.org")) ((NIL NIL "undisclosed-recipients" NIL)(NIL NIL NIL NIL)) NIL NIL NIL))))
+    envelope = IMAP::Envelope.from(value(<<-ENVELOPE.gsub("\n", "")))
+      (NIL NIL NIL NIL NIL ((NIL NIL "friends" NIL)("John Doe" NIL "john" "example.com")(NIL NIL NIL NIL)
+      ("Jane" NIL "jane" "example.org")) ((NIL NIL "undisclosed-recipients" NIL)(NIL NIL NIL NIL)) NIL NIL NIL)
+      ENVELOPE
     envelope.subject.should be_nil
     envelope.to.map(&.email).should eq(["john@example.com", "jane@example.org"])
     envelope.to.map(&.group).should eq(["friends", nil])
@@ -172,7 +182,10 @@ end
 
 describe IMAP::FetchResult do
   it "decodes FETCH items" do
-    response = parse_response(%(* 12 FETCH (UID 4827 FLAGS (\\Seen $Junk) INTERNALDATE " 7-Jul-1996 02:44:25 -0700" RFC822.SIZE 4286 MODSEQ (12121231000) ENVELOPE (NIL "Hi" NIL NIL NIL NIL NIL NIL NIL NIL) BODY[HEADER.FIELDS (SUBJECT)] {13}\r\nSubject: Hi\r\n BODY[1] "text" BODY[]<0> {3}\r\nabc BINARY[2] NIL BODYSTRUCTURE ("text" "plain" NIL NIL NIL "7bit" 4 1))\r\n))
+    response = parse_response("* 12 FETCH (UID 4827 FLAGS (\\Seen $Junk) INTERNALDATE \" 7-Jul-1996 02:44:25 -0700\" " \
+                              "RFC822.SIZE 4286 MODSEQ (12121231000) ENVELOPE (NIL \"Hi\" NIL NIL NIL NIL NIL NIL NIL NIL) " \
+                              "BODY[HEADER.FIELDS (SUBJECT)] {13}\r\nSubject: Hi\r\n BODY[1] \"text\" BODY[]<0> {3}\r\nabc " \
+                              "BINARY[2] NIL BODYSTRUCTURE (\"text\" \"plain\" NIL NIL NIL \"7bit\" 4 1))\r\n")
     result = IMAP::FetchResult.from(response.as(IMAP::Untagged))
     result.seq.should eq(12)
     result.uid.should eq(4827)
@@ -180,10 +193,10 @@ describe IMAP::FetchResult do
     result.internal_date.should eq(Time.utc(1996, 7, 7, 9, 44, 25))
     result.size.should eq(4286)
     result.modseq.should eq(12121231000)
-    result.envelope.not_nil!.subject.should eq("Hi")
-    result.body_structure.not_nil!.mime_type.should eq("text/plain")
+    result.envelope.should_not(be_nil).subject.should eq("Hi")
+    result.body_structure.should_not(be_nil).mime_type.should eq("text/plain")
     String.new(result.sections["BODY[HEADER.FIELDS (SUBJECT)]"]).should eq("Subject: Hi\r\n")
-    String.new(result.section("1").not_nil!).should eq("text")
+    String.new(result.section("1").should_not(be_nil)).should eq("text")
     String.new(result.sections["BODY[]<0>"]).should eq("abc")
     result.section("2").should be_nil
     result.items["BINARY[2]"]?.should be_nil
@@ -208,7 +221,7 @@ describe IMAP::Mailbox do
     mailbox.attribute?("\\haschildren").should be_true
     IMAP::Mailbox.from(response, utf8: true).name.should eq("Entw&APw-rfe")
 
-    %w(\\All \\Archive \\Drafts \\Flagged \\Junk \\Trash).each do |attribute|
+    ["\\All", "\\Archive", "\\Drafts", "\\Flagged", "\\Junk", "\\Trash"].each do |attribute|
       response = parse_response(%(* LIST (#{attribute}) "/" x\r\n)).as(IMAP::Untagged)
       IMAP::Mailbox.from(response).special_use.to_s.should eq(attribute[1..])
     end

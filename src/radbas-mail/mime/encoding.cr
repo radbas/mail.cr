@@ -157,8 +157,8 @@ module Radbas::Mail::MIME
       while i < line.size
         byte = line[i]
         if byte == '='.ord
-          high = line[i + 1]?.try { |b| b.unsafe_chr.to_i?(16) }
-          low = line[i + 2]?.try { |b| b.unsafe_chr.to_i?(16) }
+          high = line[i + 1]?.try(&.unsafe_chr.to_i?(16))
+          low = line[i + 2]?.try(&.unsafe_chr.to_i?(16))
           if high && low
             io.write_byte((high * 16 + low).to_u8)
             i += 3

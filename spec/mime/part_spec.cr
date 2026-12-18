@@ -23,7 +23,8 @@ describe MIME::Part do
     end
 
     it "reads Content-Type, Content-Disposition and Content-ID" do
-      p = part("Content-Type: Image/PNG; name=\"a.png\"\nContent-Disposition: INLINE\nContent-ID: < logo@example.com >\nContent-Transfer-Encoding: BASE64")
+      p = part("Content-Type: Image/PNG; name=\"a.png\"\nContent-Disposition: INLINE\n" \
+               "Content-ID: < logo@example.com >\nContent-Transfer-Encoding: BASE64")
       p.content_type.should eq("image/png")
       p.charset.should be_nil
       p.filename.should eq("a.png")
@@ -117,6 +118,6 @@ describe MIME::Part do
     inner = part("Content-Type: multipart/alternative; boundary=b")
     inner.parts = [part("Content-Type: text/plain"), part("Content-Type: text/html")]
     root.parts = [inner, part("Content-Type: application/pdf")]
-    root.all_parts.map(&.content_type).should eq(%w(multipart/mixed multipart/alternative text/plain text/html application/pdf))
+    root.all_parts.map(&.content_type).should eq(%w[multipart/mixed multipart/alternative text/plain text/html application/pdf])
   end
 end

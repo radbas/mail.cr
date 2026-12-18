@@ -60,7 +60,7 @@ describe "MIME.reply" do
   end
 
   it "yields the builder" do
-    reply = MIME.reply(ORIGINAL, all: true) { |b| b.text("ok") }
+    reply = MIME.reply(ORIGINAL, all: true, &.text("ok"))
     reply.text.should eq("ok")
   end
 end
@@ -74,11 +74,11 @@ describe "MIME.forward" do
     end
     forward.subject.should eq("Fwd: AW: Re: RE: Lunch")
     parsed = MIME::Message.parse(forward.to_s)
-    parsed.text_body.not_nil!.text.should eq("FYI")
+    parsed.text_body.should_not(be_nil).text.should eq("FYI")
     attachment = parsed.attachments.first
     attachment.content_type.should eq("message/rfc822")
     attachment.filename.should eq("AW_ Re_ RE_ Lunch.eml")
-    inner = attachment.message.not_nil!
+    inner = attachment.message.should_not(be_nil)
     inner.subject.should eq("AW: Re: RE: Lunch")
     inner.text.should eq("Lunch at noon?")
     inner.bcc.should be_empty

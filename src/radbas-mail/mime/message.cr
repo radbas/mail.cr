@@ -6,7 +6,7 @@ module Radbas::Mail::MIME
   #
   # Build one with `Builder`, parse one with `Message.parse`. `#to_s` never writes Bcc.
   class Message < Part
-    MONTHS = %w(jan feb mar apr may jun jul aug sep oct nov dec)
+    MONTHS = %w[jan feb mar apr may jun jul aug sep oct nov dec]
 
     # Obsolete RFC 5322 zone names, in hours from UTC.
     ZONES = {"ut" => 0, "utc" => 0, "gmt" => 0, "z" => 0, "est" => -5, "edt" => -4,
@@ -101,7 +101,7 @@ module Radbas::Mail::MIME
 
     # The SMTP envelope recipients: To, Cc and Bcc addresses, without duplicates.
     def envelope_recipients : Array(String)
-      (to + cc + bcc).map(&.email).uniq(&.downcase)
+      (to + cc + bcc).map(&.email).uniq!(&.downcase)
     end
 
     # Serializes the message with CRLF line endings, without any Bcc header.
@@ -112,7 +112,7 @@ module Radbas::Mail::MIME
     # Extracts `<id>` tokens from a header value, falling back to whitespace-separated
     # words when there are no angle brackets.
     def self.parse_ids(value : String) : Array(String)
-      ids = value.scan(/<([^>]*)>/).compact_map { |match| match[1].strip.presence }
+      ids = value.scan(/<([^>]*)>/).compact_map(&.[1].strip.presence)
       ids = value.split.reject(&.empty?) if ids.empty? && !value.includes?('<')
       ids
     end
@@ -125,24 +125,47 @@ module Radbas::Mail::MIME
       offset = 0
       value.gsub(/\([^)]*\)/, " ").downcase.split(/[\s,]+/).each do |token|
         if token.includes?(':')
-          clock = token.split(':').map { |part| part.to_i? || return nil }
-          return nil if clock.size < 2
-          hour, minute, second = clock[0], clock[1], clock[2]? || 0
-        elsif token.matches?(/\A[+-]\d{4}\z/)
-          offset = (token[1, 2].to_i * 3600 + token[3, 2].to_i * 60) * (token[0] == '-' ? -1 : 1)
-        elsif zone = ZONES[token]?
-          offset = zone * 3600
-        elsif token.size >= 3 && (index = MONTHS.index { |name| token.starts_with?(name) })
-          month = index + 1
+          hour, minute, second = parse_clock(token) || return
+        elsif zone = parse_zone(token)
+          offset = zone
+        elsif found = parse_month(token)
+          month = found
         elsif number = token.to_i?
           day.nil? ? (day = number) : (year ||= number)
         end
       end
-      return nil unless day && month && year
-      year += year < 50 ? 2000 : 1900 if year < 1000
-      Time.local(year, month, day, hour, minute, second, location: Time::Location.fixed(offset))
+      return unless day && month && year
+      Time.local(full_year(year), month, day, hour, minute, second, location: Time::Location.fixed(offset))
     rescue ArgumentError
       nil
+    end
+
+    # `hh:mm[:ss]` as hour, minute and second.
+    private def self.parse_clock(token : String) : {Int32, Int32, Int32}?
+      clock = token.split(':').map { |part| part.to_i? || return }
+      return if clock.size < 2
+      {clock[0], clock[1], clock[2]? || 0}
+    end
+
+    # A numeric (`+hhmm`) or named zone as offset in seconds.
+    private def self.parse_zone(token : String) : Int32?
+      if token.matches?(/\A[+-]\d{4}\z/)
+        (token[1, 2].to_i * 3600 + token[3, 2].to_i * 60) * (token[0] == '-' ? -1 : 1)
+      elsif zone = ZONES[token]?
+        zone * 3600
+      end
+    end
+
+    # Expands a two- or three-digit year (RFC 5322 obsolete syntax).
+    private def self.full_year(year : Int32) : Int32
+      return year if year >= 1000
+      year + (year < 50 ? 2000 : 1900)
+    end
+
+    # The month number (1-12) of a month name or abbreviation.
+    private def self.parse_month(token : String) : Int32?
+      return if token.size < 3
+      MONTHS.index { |name| token.starts_with?(name) }.try(&.+(1))
     end
 
     private def addresses(name : String) : Array(Address)

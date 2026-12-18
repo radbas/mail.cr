@@ -4,7 +4,7 @@ require "../transport/connection"
 module Radbas::Mail::IMAP
   # A parsed protocol value: an atom or string (quoted or literal), `nil` for NIL,
   # or a parenthesized list. Numbers are atoms and stay strings.
-  alias Value = String | Nil | Array(Value)
+  alias Value = String? | Array(Value)
 
   # Completion status of a tagged or untagged status response.
   enum Status
@@ -111,10 +111,10 @@ module Radbas::Mail::IMAP
     end
 
     # Codes whose arguments are parsed as values; all other codes keep their raw text.
-    STRUCTURED_CODES = %w(APPENDUID BADCHARSET CAPABILITY COPYUID HIGHESTMODSEQ MODIFIED
-      PERMANENTFLAGS UIDNEXT UIDVALIDITY UNSEEN)
+    STRUCTURED_CODES = %w[APPENDUID BADCHARSET CAPABILITY COPYUID HIGHESTMODSEQ MODIFIED
+      PERMANENTFLAGS UIDNEXT UIDVALIDITY UNSEEN]
 
-    STATUS_NAMES = %w(OK NO BAD PREAUTH BYE)
+    STATUS_NAMES = %w[OK NO BAD PREAUTH BYE]
 
     # When set, FETCH items whose name matches `sink.key` are written to `sink.io`.
     property sink : Sink?
@@ -249,7 +249,7 @@ module Radbas::Mail::IMAP
 
     private def sink_value(sink : Sink) : Value
       sink.found!
-      if (size = literal_size)
+      if size = literal_size
         @connection.copy_bytes(size, sink.io)
         sink.add(size)
         next_line
@@ -305,7 +305,7 @@ module Radbas::Mail::IMAP
       @pos += 1 if peek == '~'
       unless peek == '{'
         @pos = start
-        return nil
+        return
       end
       @pos += 1
       digits = @pos

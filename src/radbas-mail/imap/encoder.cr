@@ -44,7 +44,7 @@ module Radbas::Mail::IMAP
 
     # Writes raw text. Raises `ArgumentError` on CR, LF, NUL or an empty string.
     def atom(text : String) : self
-      if text.empty? || text.each_byte.any? { |byte| byte.in?(0_u8, 10_u8, 13_u8) }
+      if text.empty? || text.each_byte.any?(&.in?(0_u8, 10_u8, 13_u8))
         raise ArgumentError.new("Invalid atom: #{text.inspect}")
       end
       separate << text

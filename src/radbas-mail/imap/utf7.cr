@@ -72,10 +72,10 @@ module Radbas::Mail::IMAP
     end
 
     private def decode_run(encoded : String) : String?
-      return nil unless encoded.each_char.all? { |c| c.ascii_alphanumeric? || c == '+' || c == ',' }
+      return unless encoded.each_char.all? { |char| char.ascii_alphanumeric? || char == '+' || char == ',' }
       padded = encoded.tr(",", "/") + "=" * ((4 - encoded.size % 4) % 4)
       bytes = Base64.decode(padded)
-      return nil if bytes.size.odd?
+      return if bytes.size.odd?
       units = Array(UInt16).new(bytes.size // 2) { |i| (bytes[2 * i].to_u16 << 8) | bytes[2 * i + 1] }
       String.build do |io|
         i = 0
@@ -85,7 +85,7 @@ module Radbas::Mail::IMAP
             io << (0x10000 + ((unit.to_i32 - 0xd800) << 10) + (units[i + 1].to_i32 - 0xdc00)).chr
             i += 2
           elsif 0xd800 <= unit <= 0xdfff
-            return nil
+            return
           else
             io << unit.to_i32.chr
             i += 1

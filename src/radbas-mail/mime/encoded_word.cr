@@ -149,7 +149,7 @@ module Radbas::Mail::MIME
       needs = [] of Bool
       # Runs of spaces after an encoded word are encoded with it, or decoding would drop them.
       words.each { |word| needs << (word.empty? ? needs.last? || false : needs_encoding?(word, phrase)) }
-      return text unless needs.any?
+      return text unless needs.present?
       output = [] of String
       i = 0
       while i < words.size

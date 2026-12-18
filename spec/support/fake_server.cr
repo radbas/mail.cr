@@ -5,10 +5,10 @@ require "socket"
 #
 # ```
 # server = FakeServer.new
-# server.script do |s|
-#   s.send "* OK ready"
-#   s.expect "a1 NOOP"
-#   s.send "a1 OK done"
+# server.script do |fake|
+#   fake.send "* OK ready"
+#   fake.expect "a1 NOOP"
+#   fake.send "a1 OK done"
 # end
 # client = SomeClient.new(server.connection)
 # ...

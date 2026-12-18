@@ -15,7 +15,8 @@ describe "Message.parse" do
   end
 
   it "splits multiparts with preamble and epilogue" do
-    message = MIME::Message.parse("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\npre\r\n--b\r\n\r\none\r\n--b\r\nContent-Type: text/html\r\n\r\ntwo\r\n\r\n--b--\r\nepi\r\n")
+    message = MIME::Message.parse("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\npre\r\n--b\r\n\r\none\r\n" \
+                                  "--b\r\nContent-Type: text/html\r\n\r\ntwo\r\n\r\n--b--\r\nepi\r\n")
     message.preamble.should eq("pre")
     message.epilogue.should eq("epi\r\n")
     message.parts.map(&.text).should eq(["one", "two\n"])
@@ -23,7 +24,8 @@ describe "Message.parse" do
   end
 
   it "does not mistake a longer boundary for its prefix" do
-    mail = "Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: multipart/alternative; boundary=b2\n\n--b2\n\ninner\n--b2--\n--b--\n"
+    mail = "Content-Type: multipart/mixed; boundary=b\n\n--b\n" \
+           "Content-Type: multipart/alternative; boundary=b2\n\n--b2\n\ninner\n--b2--\n--b--\n"
     message = MIME::Message.parse(mail)
     message.parts.size.should eq(1)
     message.parts[0].parts.map(&.text).should eq(["inner"])
@@ -67,7 +69,7 @@ describe "Message.parse" do
   it "decodes base64-encoded embedded messages" do
     inner = Base64.encode("Subject: inner\r\n\r\nhi")
     message = MIME::Message.parse("Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n#{inner}")
-    message.message.not_nil!.subject.should eq("inner")
+    message.message.should_not(be_nil).subject.should eq("inner")
   end
 
   it "skips an mbox From line" do
@@ -108,7 +110,11 @@ describe "Message.parse" do
     alphabet = "From: To: Subject: Date: <>\"()\\,;:@ =?utf-8?b?q?\r\nab1"
     500.times do
       io = IO::Memory.new
-      random.rand(0..300).times { io.write_byte(alphabet.byte_at(random.rand(alphabet.bytesize)) | (random.rand(20) == 0 ? 0x80_u8 : 0_u8)) }
+      random.rand(0..300).times do
+        byte = alphabet.byte_at(random.rand(alphabet.bytesize))
+        byte |= 0x80_u8 if random.rand(20) == 0
+        io.write_byte(byte)
+      end
       message = MIME::Message.parse(io.to_slice)
       {message.subject, message.from, message.to, message.date, message.references, message.text, message.to_s}
     end

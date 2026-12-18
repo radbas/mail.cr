@@ -21,7 +21,7 @@ describe MIME::Encoding do
 
   describe ".base64_decode" do
     it "round-trips binary data" do
-      data = Bytes.new(256) { |i| i.to_u8 }
+      data = Bytes.new(256, &.to_u8)
       MIME::Encoding.base64_decode(MIME::Encoding.base64_encode(data)).should eq(data)
     end
 
@@ -91,7 +91,7 @@ describe MIME::Encoding do
     end
 
     it "round-trips binary data in binary mode" do
-      data = Bytes.new(256) { |i| i.to_u8 }
+      data = Bytes.new(256, &.to_u8)
       MIME::Encoding.qp_decode(MIME::Encoding.qp_encode(data, text: false)).should eq(data)
     end
   end

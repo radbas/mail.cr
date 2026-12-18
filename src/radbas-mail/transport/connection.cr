@@ -131,7 +131,7 @@ module Radbas::Mail::Transport
     private def io_op(&)
       raise ConnectionError.new("Connection is closed") if @closed
       yield
-    rescue ex : IO::EOFError
+    rescue IO::EOFError
       raise eof_error
     rescue ex : IO::Error | OpenSSL::Error
       close

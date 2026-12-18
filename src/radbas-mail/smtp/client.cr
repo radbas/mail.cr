@@ -182,31 +182,13 @@ module Radbas::Mail::SMTP
         raise ArgumentError.new("Empty recipient") if rcpt.empty?
       end
 
-      io, size, has_8bit = case data
-                           in String then {IO::Memory.new(data.to_slice, writable: false), data.bytesize, !data.ascii_only?}
-                           in Bytes  then {IO::Memory.new(data, writable: false), data.size, data.any? { |byte| byte >= 0x80 }}
-                           in IO     then {data, nil, false}
-                           end
+      io, size, has_8bit = message_source(data)
       eight_bit = has_8bit if eight_bit.nil?
-      params = String.build do |str|
-        str << " SIZE=" << size if size && capability?("SIZE")
-        str << " BODY=8BITMIME" if eight_bit && eight_bit_mime?
-        str << " SMTPUTF8" if smtputf8? && !(from.ascii_only? && to.all?(&.ascii_only?))
-      end
+      params = mail_params(from, to, size, eight_bit)
 
       begin
         expect(exchange("MAIL FROM:<#{from}>#{params}"), 250)
-        rejected = {} of String => Response
-        accepted = 0
-        to.each do |rcpt|
-          response = exchange("RCPT TO:<#{rcpt}>")
-          raise ResponseError.new(response) if response.code == 421
-          if response.code.in?(250, 251)
-            accepted += 1
-          else
-            rejected[rcpt] = response
-          end
-        end
+        accepted, rejected = send_recipients(to)
         if !rejected.empty? && (!partial || accepted == 0)
           raise RecipientsError.new(rejected)
         end
@@ -217,6 +199,39 @@ module Radbas::Mail::SMTP
         abort_transaction
         raise ex
       end
+    end
+
+    # The data as IO, with its size if known and whether it has 8-bit bytes.
+    private def message_source(data : String | Bytes | IO) : {IO, Int32?, Bool}
+      case data
+      in String then {IO::Memory.new(data), data.bytesize, !data.ascii_only?}
+      in Bytes  then {IO::Memory.new(data, false), data.size, data.any? { |byte| byte >= 0x80 }}
+      in IO     then {data, nil, false}
+      end
+    end
+
+    private def mail_params(from : String, to : Array(String), size : Int32?, eight_bit : Bool) : String
+      String.build do |str|
+        str << " SIZE=" << size if size && capability?("SIZE")
+        str << " BODY=8BITMIME" if eight_bit && eight_bit_mime?
+        str << " SMTPUTF8" if smtputf8? && !(from.ascii_only? && to.all?(&.ascii_only?))
+      end
+    end
+
+    # Sends RCPT for every recipient; returns the number accepted and the refused ones.
+    private def send_recipients(to : Array(String)) : {Int32, Hash(String, Response)}
+      rejected = {} of String => Response
+      accepted = 0
+      to.each do |rcpt|
+        response = exchange("RCPT TO:<#{rcpt}>")
+        raise ResponseError.new(response) if response.code == 421
+        if response.code.in?(250, 251)
+          accepted += 1
+        else
+          rejected[rcpt] = response
+        end
+      end
+      {accepted, rejected}
     end
 
     # Aborts the current mail transaction.

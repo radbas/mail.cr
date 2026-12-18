@@ -17,22 +17,22 @@ describe "malformed mail corpus" do
     files.each do |file|
       message = MIME::Message.parse(File.read(file).to_slice)
       message.all_parts.each { |part| part.text; part.filename; part.attachment? }
-      {message.subject, message.from, message.date, message.text_body, message.attachments}
+      message.subject; message.from; message.date; message.text_body; message.attachments
       MIME::Message.parse(message.to_s).all_parts.size.should eq(message.all_parts.size)
     end
   end
 
   it "bare_lf.eml: splits a multipart with LF line endings" do
     message = fixture("bare_lf.eml")
-    message.text_body.not_nil!.text.should eq("Hello Jane,\nplain text.")
-    message.html_body.not_nil!.text.should eq("<p>Hello Jane</p>")
+    message.text_body.should_not(be_nil).text.should eq("Hello Jane,\nplain text.")
+    message.html_body.should_not(be_nil).text.should eq("<p>Hello Jane</p>")
     message.to_s.should_not match(/(?<!\r)\n/)
   end
 
   it "missing_closing_boundary.eml: keeps the unterminated last part" do
     message = fixture("missing_closing_boundary.eml")
     message.warnings.should eq(["missing closing boundary"])
-    message.text_body.not_nil!.text.should eq("First part.")
+    message.text_body.should_not(be_nil).text.should eq("First part.")
     message.attachments.first.text.should eq("Second part, never closed.\n")
   end
 
@@ -71,7 +71,7 @@ describe "malformed mail corpus" do
 
   it "truncated.eml: returns what arrived" do
     message = fixture("truncated.eml")
-    message.text_body.not_nil!.text.should eq("See attachment.")
+    message.text_body.should_not(be_nil).text.should eq("See attachment.")
     pdf = message.attachments.first
     pdf.filename.should eq("report.pdf")
     String.new(pdf.decoded_body).should start_with("%PDF-1.4 fake pdf content")
@@ -80,14 +80,14 @@ describe "malformed mail corpus" do
 
   it "nested_rfc822.eml: parses the embedded message" do
     message = fixture("nested_rfc822.eml")
-    message.text_body.not_nil!.text.should eq("See the forwarded message.")
+    message.text_body.should_not(be_nil).text.should eq("See the forwarded message.")
     attachment = message.attachments.first
     attachment.filename.should eq("lunch.eml")
-    inner = attachment.message.not_nil!
+    inner = attachment.message.should_not(be_nil)
     inner.subject.should eq("Lunch")
     inner.message_id.should eq("lunch-1@example.com")
-    inner.text_body.not_nil!.text.should eq("Lunch at noon?")
-    inner.html_body.not_nil!.text.should eq("<p>Lunch at noon?</p>")
+    inner.text_body.should_not(be_nil).text.should eq("Lunch at noon?")
+    inner.html_body.should_not(be_nil).text.should eq("<p>Lunch at noon?</p>")
   end
 
   it "encoded_word_filename.eml: decodes RFC 2047 file names" do
@@ -109,9 +109,9 @@ describe "malformed mail corpus" do
     message.to.map(&.email).should eq(["jane@example.com", "alice@example.com", "bob@example.com"])
     message.date.should eq(Time.utc(2025, 2, 13, 8, 30))
     message.preamble.should eq("This is a multipart message in MIME format.\r\n")
-    message.text_body.not_nil!.text.should eq("Café “quoted”\n")
-    message.html_body.not_nil!.text.should contain(%(<img src="cid:image001.png@01D0">))
-    message.find_by_content_id("image001.png@01D0").not_nil!.filename.should eq("image001.png")
+    message.text_body.should_not(be_nil).text.should eq("Café “quoted”\n")
+    message.html_body.should_not(be_nil).text.should contain(%(<img src="cid:image001.png@01D0">))
+    message.find_by_content_id("image001.png@01D0").should_not(be_nil).filename.should eq("image001.png")
     message.attachments.should be_empty
     all_warnings(message).should be_empty
   end
@@ -140,6 +140,7 @@ describe "malformed mail corpus" do
 
   it "flowed.eml: unwraps format=flowed with DelSp" do
     message = fixture("flowed.eml")
-    message.text.should eq("This is a long paragraph that was wrapped.\n> Quoted text that was wrapped as well.\nFrom the stuffed line.\n-- \nJohn\n")
+    message.text.should eq("This is a long paragraph that was wrapped.\n" \
+                           "> Quoted text that was wrapped as well.\nFrom the stuffed line.\n-- \nJohn\n")
   end
 end

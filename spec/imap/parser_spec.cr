@@ -19,13 +19,13 @@ describe IMAP::Parser do
       response.tag.should eq("a003")
       response.status.should eq(IMAP::Status::OK)
       response.ok?.should be_true
-      response.code.not_nil!.name.should eq("READ-WRITE")
+      response.code.should_not(be_nil).name.should eq("READ-WRITE")
       response.text.should eq("SELECT completed")
     end
 
     it "parses NO and BAD" do
       tagged("a1 NO [TRYCREATE] Mailbox does not exist\r\n").status.should eq(IMAP::Status::NO)
-      tagged("a1 NO [TRYCREATE] x\r\n").code.not_nil!.name.should eq("TRYCREATE")
+      tagged("a1 NO [TRYCREATE] x\r\n").code.should_not(be_nil).name.should eq("TRYCREATE")
       tagged("a2 bad Command unknown\r\n").status.should eq(IMAP::Status::BAD)
     end
 
@@ -36,17 +36,17 @@ describe IMAP::Parser do
     end
 
     it "parses structured response codes" do
-      tagged("a1 OK [APPENDUID 38505 3955] APPEND completed\r\n").code.not_nil!.data.should eq(["38505", "3955"])
-      code = tagged("a1 OK [COPYUID 38505 304,319:320 3956:3958] Done\r\n").code.not_nil!
+      tagged("a1 OK [APPENDUID 38505 3955] APPEND completed\r\n").code.should_not(be_nil).data.should eq(["38505", "3955"])
+      code = tagged("a1 OK [COPYUID 38505 304,319:320 3956:3958] Done\r\n").code.should_not(be_nil)
       code.name.should eq("COPYUID")
       code.data.should eq(["38505", "304,319:320", "3956:3958"])
-      code = tagged("a1 OK [CAPABILITY IMAP4rev1 IDLE AUTH=PLAIN] Logged in\r\n").code.not_nil!
+      code = tagged("a1 OK [CAPABILITY IMAP4rev1 IDLE AUTH=PLAIN] Logged in\r\n").code.should_not(be_nil)
       code.data.should eq(["IMAP4rev1", "IDLE", "AUTH=PLAIN"])
-      tagged("a1 OK [MODIFIED 7,9] Conditional STORE failed\r\n").code.not_nil!.data.should eq(["7,9"])
+      tagged("a1 OK [MODIFIED 7,9] Conditional STORE failed\r\n").code.should_not(be_nil).data.should eq(["7,9"])
     end
 
     it "keeps the raw text of unknown codes" do
-      code = tagged("a1 NO [WEBALERT https://example.com/x?a=(b] Please log in\r\n").code.not_nil!
+      code = tagged("a1 NO [WEBALERT https://example.com/x?a=(b] Please log in\r\n").code.should_not(be_nil)
       code.name.should eq("WEBALERT")
       code.data.should eq(["https://example.com/x?a=(b"])
     end
@@ -64,17 +64,17 @@ describe IMAP::Parser do
     it "parses status responses with codes" do
       response = untagged("* OK [UNSEEN 17] Message 17 is the first unseen message\r\n")
       response.name.should eq("OK")
-      response.code.not_nil!.number.should eq(17)
+      response.code.should_not(be_nil).number.should eq(17)
       response.text.should eq("Message 17 is the first unseen message")
-      untagged("* OK [UIDVALIDITY 3857529045] UIDs valid\r\n").code.not_nil!.number.should eq(3857529045)
-      untagged("* OK [HIGHESTMODSEQ 715194045007]\r\n").code.not_nil!.number.should eq(715194045007)
-      untagged("* OK [NOMODSEQ] Sorry\r\n").code.not_nil!.name.should eq("NOMODSEQ")
-      untagged("* OK [CLOSED] Previous mailbox closed\r\n").code.not_nil!.name.should eq("CLOSED")
-      untagged("* OK [PERMANENTFLAGS (\\Deleted \\Seen \\*)] Limited\r\n").code.not_nil!.data
+      untagged("* OK [UIDVALIDITY 3857529045] UIDs valid\r\n").code.should_not(be_nil).number.should eq(3857529045)
+      untagged("* OK [HIGHESTMODSEQ 715194045007]\r\n").code.should_not(be_nil).number.should eq(715194045007)
+      untagged("* OK [NOMODSEQ] Sorry\r\n").code.should_not(be_nil).name.should eq("NOMODSEQ")
+      untagged("* OK [CLOSED] Previous mailbox closed\r\n").code.should_not(be_nil).name.should eq("CLOSED")
+      untagged("* OK [PERMANENTFLAGS (\\Deleted \\Seen \\*)] Limited\r\n").code.should_not(be_nil).data
         .should eq([["\\Deleted", "\\Seen", "\\*"]])
       untagged("* BYE Autologout; idle for too long\r\n").text.should eq("Autologout; idle for too long")
       untagged("* PREAUTH IMAP4rev1 server ready\r\n").name.should eq("PREAUTH")
-      untagged("* OK [ALERT] System shutdown in 10 minutes\r\n").code.not_nil!.name.should eq("ALERT")
+      untagged("* OK [ALERT] System shutdown in 10 minutes\r\n").code.should_not(be_nil).name.should eq("ALERT")
     end
 
     it "parses data responses" do
@@ -119,8 +119,8 @@ describe IMAP::Parser do
     end
 
     it "parses the RFC 3501 FETCH example" do
-      items = fetch_items(<<-RESPONSE.gsub("\n", "") + "\r\n")
-        * 12 FETCH (FLAGS (\\Seen) INTERNALDATE "17-Jul-1996 02:44:25 -0700" RFC822.SIZE 4286
+      items = fetch_items(<<-'RESPONSE'.gsub("\n", "") + "\r\n")
+        * 12 FETCH (FLAGS (\Seen) INTERNALDATE "17-Jul-1996 02:44:25 -0700" RFC822.SIZE 4286
          ENVELOPE ("Wed, 17 Jul 1996 02:23:25 -0700 (PDT)" "IMAP4rev1 WG mtg summary and minutes"
          (("Terry Gray" NIL "gray" "cac.washington.edu")) (("Terry Gray" NIL "gray" "cac.washington.edu"))
          (("Terry Gray" NIL "gray" "cac.washington.edu")) ((NIL NIL "imap" "cac.washington.edu"))

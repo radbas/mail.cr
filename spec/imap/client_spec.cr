@@ -6,12 +6,12 @@ CAPS = "IMAP4rev1 SASL-IR LITERAL+ ID ENABLE IDLE MOVE UIDPLUS CONDSTORE QRESYNC
 # A failing script closes the server socket, so the client cannot hang.
 private def session(caps : String? = CAPS, &script : FakeServer ->) : {FakeServer, IMAP::Client}
   server = FakeServer.new
-  server.script do |s|
-    s.send(caps ? "* OK [CAPABILITY #{caps}] Dovecot ready." : "* OK ready")
+  server.script do |fake|
+    fake.send(caps ? "* OK [CAPABILITY #{caps}] Dovecot ready." : "* OK ready")
     begin
-      script.call(s)
+      script.call(fake)
     rescue ex
-      s.close
+      fake.close
       raise ex
     end
   end
@@ -66,10 +66,10 @@ describe IMAP::Client do
     end
 
     it "asks for capabilities if the greeting has none" do
-      server, client = session(nil) do |s|
-        s.expect "a1 CAPABILITY"
-        s.send "* CAPABILITY IMAP4rev1 IDLE"
-        s.send "a1 OK done"
+      server, client = session(nil) do |fake|
+        fake.expect "a1 CAPABILITY"
+        fake.send "* CAPABILITY IMAP4rev1 IDLE"
+        fake.send "a1 OK done"
       end
       client.capabilities.should eq(["IMAP4REV1", "IDLE"])
       client.capabilities.should eq(["IMAP4REV1", "IDLE"])
@@ -94,9 +94,9 @@ describe IMAP::Client do
     end
 
     it "logs in and refreshes capabilities" do
-      server, client = session do |s|
-        s.expect "a1 LOGIN john@example.com \"pa ss\""
-        s.send "a1 OK [CAPABILITY IMAP4rev1 IDLE MOVE] Logged in"
+      server, client = session do |fake|
+        fake.expect "a1 LOGIN john@example.com \"pa ss\""
+        fake.send "a1 OK [CAPABILITY IMAP4rev1 IDLE MOVE] Logged in"
       end
       client.login("john@example.com", "pa ss")
       client.capabilities.should eq(["IMAP4REV1", "IDLE", "MOVE"])
@@ -104,12 +104,12 @@ describe IMAP::Client do
     end
 
     it "re-reads capabilities after a login without CAPABILITY code" do
-      server, client = session do |s|
-        s.expect "a1 LOGIN john secret"
-        s.send "a1 OK Logged in"
-        s.expect "a2 CAPABILITY"
-        s.send "* CAPABILITY IMAP4rev1 X-AFTER"
-        s.send "a2 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 LOGIN john secret"
+        fake.send "a1 OK Logged in"
+        fake.expect "a2 CAPABILITY"
+        fake.send "* CAPABILITY IMAP4rev1 X-AFTER"
+        fake.send "a2 OK done"
       end
       client.login("john", "secret")
       client.capable?("X-AFTER").should be_true
@@ -117,11 +117,11 @@ describe IMAP::Client do
     end
 
     it "raises AuthenticationError on a failed login and stays usable" do
-      server, client = session do |s|
-        s.expect "a1 LOGIN john wrong"
-        s.send "a1 NO [AUTHENTICATIONFAILED] Authentication failed."
-        s.expect "a2 NOOP"
-        s.send "a2 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 LOGIN john wrong"
+        fake.send "a1 NO [AUTHENTICATIONFAILED] Authentication failed."
+        fake.expect "a2 NOOP"
+        fake.send "a2 OK done"
       end
       expect_raises(AuthenticationError, /Authentication failed/) { client.login("john", "wrong") }
       client.noop
@@ -136,9 +136,9 @@ describe IMAP::Client do
 
     it "authenticates with SASL-IR" do
       initial = Base64.strict_encode("\0john@example.com\0secret")
-      server, client = session do |s|
-        s.expect "a1 AUTHENTICATE PLAIN #{initial}"
-        s.send "a1 OK [CAPABILITY IMAP4rev1 X-AUTHED] Logged in"
+      server, client = session do |fake|
+        fake.expect "a1 AUTHENTICATE PLAIN #{initial}"
+        fake.send "a1 OK [CAPABILITY IMAP4rev1 X-AUTHED] Logged in"
       end
       client.authenticate(SASL::Plain.new("john@example.com", "secret"))
       client.capable?("X-AUTHED").should be_true
@@ -146,17 +146,17 @@ describe IMAP::Client do
     end
 
     it "authenticates with continuations" do
-      server, client = session("IMAP4rev1 AUTH=PLAIN AUTH=LOGIN") do |s|
-        s.expect "a1 AUTHENTICATE PLAIN"
-        s.send "+ "
-        s.expect Base64.strict_encode("\0john\0secret")
-        s.send "a1 OK Logged in"
-        s.expect "a2 AUTHENTICATE LOGIN"
-        s.send "+ #{Base64.strict_encode("Username:")}"
-        s.expect Base64.strict_encode("john")
-        s.send "+ #{Base64.strict_encode("Password:")}"
-        s.expect Base64.strict_encode("secret")
-        s.send "a2 OK Logged in"
+      server, client = session("IMAP4rev1 AUTH=PLAIN AUTH=LOGIN") do |fake|
+        fake.expect "a1 AUTHENTICATE PLAIN"
+        fake.send "+ "
+        fake.expect Base64.strict_encode("\0john\0secret")
+        fake.send "a1 OK Logged in"
+        fake.expect "a2 AUTHENTICATE LOGIN"
+        fake.send "+ #{Base64.strict_encode("Username:")}"
+        fake.expect Base64.strict_encode("john")
+        fake.send "+ #{Base64.strict_encode("Password:")}"
+        fake.expect Base64.strict_encode("secret")
+        fake.send "a2 OK Logged in"
       end
       client.authenticate(SASL::Plain.new("john", "secret"))
       client.authenticate(SASL::Login.new("john", "secret"))
@@ -164,11 +164,11 @@ describe IMAP::Client do
     end
 
     it "raises AuthenticationError when AUTHENTICATE fails" do
-      server, client = session do |s|
-        s.expect /\Aa1 AUTHENTICATE XOAUTH2 /
-        s.send "+ #{Base64.strict_encode(%({"status":"401"}))}"
-        s.expect ""
-        s.send "a1 NO [AUTHENTICATIONFAILED] Invalid credentials"
+      server, client = session do |fake|
+        fake.expect /\Aa1 AUTHENTICATE XOAUTH2 /
+        fake.send "+ #{Base64.strict_encode(%({"status":"401"}))}"
+        fake.expect ""
+        fake.send "a1 NO [AUTHENTICATIONFAILED] Invalid credentials"
       end
       expect_raises(AuthenticationError, /Invalid credentials/) do
         client.authenticate(SASL::XOAuth2.new("john@example.com", "token"))
@@ -178,11 +178,11 @@ describe IMAP::Client do
 
     it "performs STARTTLS before starting the session" do
       server = FakeServer.new
-      server.script do |s|
-        s.send "* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] ready"
-        s.expect "a1 STARTTLS"
-        s.send "a1 OK Begin TLS negotiation now"
-        s.close # no TLS on this side: the handshake fails
+      server.script do |fake|
+        fake.send "* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] ready"
+        fake.expect "a1 STARTTLS"
+        fake.send "a1 OK Begin TLS negotiation now"
+        fake.close # no TLS on this side: the handshake fails
       end
       expect_raises(ConnectionError) { IMAP::Client.new(server.connection, starttls: true) }
       server.finish
@@ -191,11 +191,11 @@ describe IMAP::Client do
 
     it "refuses to continue without STARTTLS" do
       server = FakeServer.new
-      server.script do |s|
-        s.send "* OK ready"
-        s.expect "a1 CAPABILITY"
-        s.send "* CAPABILITY IMAP4rev1 AUTH=PLAIN"
-        s.send "a1 OK done"
+      server.script do |fake|
+        fake.send "* OK ready"
+        fake.expect "a1 CAPABILITY"
+        fake.send "* CAPABILITY IMAP4rev1 AUTH=PLAIN"
+        fake.send "a1 OK done"
       end
       expect_raises(ConnectionError, /STARTTLS/) { IMAP::Client.new(server.connection, starttls: true) }
       server.finish
@@ -203,21 +203,21 @@ describe IMAP::Client do
     end
 
     it "sends ENABLE, ID and NAMESPACE" do
-      server, client = session do |s|
-        s.expect "a1 ENABLE CONDSTORE UTF8=ACCEPT"
-        s.send "* ENABLED CONDSTORE UTF8=ACCEPT"
-        s.send "a1 OK Enabled"
-        s.expect %(a2 ID ("name" "radbas-mail" "version" "1.0"))
-        s.send %(* ID ("name" "Dovecot" "support-url" NIL))
-        s.send "a2 OK ID completed"
-        s.expect "a3 ID NIL"
-        s.send "* ID NIL"
-        s.send "a3 OK ID completed"
-        s.expect "a4 NAMESPACE"
-        s.send %(* NAMESPACE (("" "/")) NIL NIL)
-        s.send "a4 OK done"
-        s.expect %(a5 CREATE "Entwürfe")
-        s.send "a5 OK created"
+      server, client = session do |fake|
+        fake.expect "a1 ENABLE CONDSTORE UTF8=ACCEPT"
+        fake.send "* ENABLED CONDSTORE UTF8=ACCEPT"
+        fake.send "a1 OK Enabled"
+        fake.expect %(a2 ID ("name" "radbas-mail" "version" "1.0"))
+        fake.send %(* ID ("name" "Dovecot" "support-url" NIL))
+        fake.send "a2 OK ID completed"
+        fake.expect "a3 ID NIL"
+        fake.send "* ID NIL"
+        fake.send "a3 OK ID completed"
+        fake.expect "a4 NAMESPACE"
+        fake.send %(* NAMESPACE (("" "/")) NIL NIL)
+        fake.send "a4 OK done"
+        fake.expect %(a5 CREATE "Entwürfe")
+        fake.send "a5 OK created"
       end
       client.enable("CONDSTORE", "UTF8=ACCEPT").should eq(["CONDSTORE", "UTF8=ACCEPT"])
       client.enabled.should eq(Set{"CONDSTORE", "UTF8=ACCEPT"})
@@ -230,11 +230,11 @@ describe IMAP::Client do
 
     it "logs out and reports a clean disconnect" do
       events = [] of IMAP::Event
-      server, client = session do |s|
-        s.expect "a1 LOGOUT"
-        s.send "* BYE Logging out"
-        s.send "a1 OK Logout completed."
-        s.close
+      server, client = session do |fake|
+        fake.expect "a1 LOGOUT"
+        fake.send "* BYE Logging out"
+        fake.send "a1 OK Logout completed."
+        fake.close
       end
       client.on_event { |event| events << event }
       client.logout
@@ -249,15 +249,15 @@ describe IMAP::Client do
 
   describe "mailboxes" do
     it "lists mailboxes with SPECIAL-USE attributes" do
-      server, client = session do |s|
-        s.expect %(a1 LIST "" "*")
-        s.send %(* LIST (\\HasNoChildren) "/" INBOX)
-        s.send %(* LIST (\\HasNoChildren \\Sent) "/" "Sent Items")
-        s.send %(* LIST (\\HasNoChildren \\Drafts) "/" "Entw&APw-rfe")
-        s.send %(* LIST (\\Noselect \\HasChildren) "/" {7}\r\n[Gmail])
-        s.send "a1 OK List completed."
-        s.expect %(a2 LIST "" "Entw&APw-rfe/%")
-        s.send "a2 OK done"
+      server, client = session do |fake|
+        fake.expect %(a1 LIST "" "*")
+        fake.send %(* LIST (\\HasNoChildren) "/" INBOX)
+        fake.send %(* LIST (\\HasNoChildren \\Sent) "/" "Sent Items")
+        fake.send %(* LIST (\\HasNoChildren \\Drafts) "/" "Entw&APw-rfe")
+        fake.send %(* LIST (\\Noselect \\HasChildren) "/" {7}\r\n[Gmail])
+        fake.send "a1 OK List completed."
+        fake.expect %(a2 LIST "" "Entw&APw-rfe/%")
+        fake.send "a2 OK done"
       end
       mailboxes = client.list
       mailboxes.map(&.name).should eq(["INBOX", "Sent Items", "Entwürfe", "[Gmail]"])
@@ -268,16 +268,16 @@ describe IMAP::Client do
     end
 
     it "selects with CONDSTORE" do
-      server, client = session do |s|
-        s.expect "a1 SELECT INBOX (CONDSTORE)"
-        s.send "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)"
-        s.send "* OK [PERMANENTFLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft \\*)] Flags permitted."
-        s.send "* 172 EXISTS"
-        s.send "* 0 RECENT"
-        s.send "* OK [UIDVALIDITY 3857529045] UIDs valid"
-        s.send "* OK [UIDNEXT 4392] Predicted next UID"
-        s.send "* OK [HIGHESTMODSEQ 715194045007] Highest"
-        s.send "a1 OK [READ-WRITE] Select completed (0.001 + 0.000 secs)."
+      server, client = session do |fake|
+        fake.expect "a1 SELECT INBOX (CONDSTORE)"
+        fake.send "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)"
+        fake.send "* OK [PERMANENTFLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft \\*)] Flags permitted."
+        fake.send "* 172 EXISTS"
+        fake.send "* 0 RECENT"
+        fake.send "* OK [UIDVALIDITY 3857529045] UIDs valid"
+        fake.send "* OK [UIDNEXT 4392] Predicted next UID"
+        fake.send "* OK [HIGHESTMODSEQ 715194045007] Highest"
+        fake.send "a1 OK [READ-WRITE] Select completed (0.001 + 0.000 secs)."
       end
       status = client.select("INBOX", condstore: true)
       status.name.should eq("INBOX")
@@ -291,17 +291,17 @@ describe IMAP::Client do
 
     it "selects with QRESYNC, enabling it first, and reports changes as events" do
       events = [] of IMAP::Event
-      server, client = session do |s|
-        s.expect "a1 ENABLE QRESYNC"
-        s.send "* ENABLED QRESYNC"
-        s.send "a1 OK Enabled"
-        s.expect "a2 EXAMINE Archive (QRESYNC (67890007 20050715194045000 41:211,214))"
-        s.send "* 314 EXISTS"
-        s.send "* OK [UIDVALIDITY 67890007] Ok"
-        s.send "* OK [HIGHESTMODSEQ 20050715194045000] Ok"
-        s.send "* VANISHED (EARLIER) 41,43:116,118"
-        s.send "* 49 FETCH (UID 117 FLAGS (\\Seen \\Answered) MODSEQ (90060115194045001))"
-        s.send "a2 OK [READ-ONLY] Examine completed"
+      server, client = session do |fake|
+        fake.expect "a1 ENABLE QRESYNC"
+        fake.send "* ENABLED QRESYNC"
+        fake.send "a1 OK Enabled"
+        fake.expect "a2 EXAMINE Archive (QRESYNC (67890007 20050715194045000 41:211,214))"
+        fake.send "* 314 EXISTS"
+        fake.send "* OK [UIDVALIDITY 67890007] Ok"
+        fake.send "* OK [HIGHESTMODSEQ 20050715194045000] Ok"
+        fake.send "* VANISHED (EARLIER) 41,43:116,118"
+        fake.send "* 49 FETCH (UID 117 FLAGS (\\Seen \\Answered) MODSEQ (90060115194045001))"
+        fake.send "a2 OK [READ-ONLY] Examine completed"
       end
       client.on_event { |event| events << event }
       qresync = IMAP::QResync.new(67890007, 20050715194045000, IMAP::SequenceSet.new("41:211,214"))
@@ -317,22 +317,22 @@ describe IMAP::Client do
     end
 
     it "gets STATUS and manages mailboxes" do
-      server, client = session do |s|
-        s.expect "a1 STATUS Drafts (MESSAGES UIDNEXT UIDVALIDITY UNSEEN)"
-        s.send "* STATUS Drafts (MESSAGES 3 UIDNEXT 10 UIDVALIDITY 5 UNSEEN 1)"
-        s.send "a1 OK done"
-        s.expect %(a2 RENAME "Old Name" Archive/2026)
-        s.send "a2 OK done"
-        s.expect "a3 DELETE Junk"
-        s.send "a3 OK done"
-        s.expect "a4 SUBSCRIBE Archive/2026"
-        s.send "a4 OK done"
-        s.expect "a5 UNSUBSCRIBE Archive/2026"
-        s.send "a5 OK done"
-        s.expect "a6 UNSELECT"
-        s.send "a6 OK done"
-        s.expect "a7 CLOSE"
-        s.send "a7 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 STATUS Drafts (MESSAGES UIDNEXT UIDVALIDITY UNSEEN)"
+        fake.send "* STATUS Drafts (MESSAGES 3 UIDNEXT 10 UIDVALIDITY 5 UNSEEN 1)"
+        fake.send "a1 OK done"
+        fake.expect %(a2 RENAME "Old Name" Archive/2026)
+        fake.send "a2 OK done"
+        fake.expect "a3 DELETE Junk"
+        fake.send "a3 OK done"
+        fake.expect "a4 SUBSCRIBE Archive/2026"
+        fake.send "a4 OK done"
+        fake.expect "a5 UNSUBSCRIBE Archive/2026"
+        fake.send "a5 OK done"
+        fake.expect "a6 UNSELECT"
+        fake.send "a6 OK done"
+        fake.expect "a7 CLOSE"
+        fake.send "a7 OK done"
       end
       status = client.status("Drafts")
       {status.exists, status.uid_next, status.uid_validity, status.unseen}.should eq({3, 10, 5, 1})
@@ -348,18 +348,18 @@ describe IMAP::Client do
 
   describe "messages" do
     it "searches by UID" do
-      server, client = session do |s|
-        s.expect "a1 UID SEARCH UNSEEN SINCE 1-Dec-2026"
-        s.send "* SEARCH 3 7 12"
-        s.send "a1 OK done"
-        s.expect %(a2 UID SEARCH FROM "John Doe" SINCE 8-Dec-2026 UID 1:5)
-        s.send "* SEARCH"
-        s.send "a2 OK done"
-        s.expect "a3 UID SEARCH CHARSET UTF-8 OR (SUBJECT {7+}"
-        s.read_bytes(7).should eq("Grüße")
-        s.expect ") (TO john@example.com) MODSEQ 5"
-        s.send "* SEARCH 4 (MODSEQ 917162500)"
-        s.send "a3 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 UID SEARCH UNSEEN SINCE 1-Dec-2026"
+        fake.send "* SEARCH 3 7 12"
+        fake.send "a1 OK done"
+        fake.expect %(a2 UID SEARCH FROM "John Doe" SINCE 8-Dec-2026 UID 1:5)
+        fake.send "* SEARCH"
+        fake.send "a2 OK done"
+        fake.expect "a3 UID SEARCH CHARSET UTF-8 OR (SUBJECT {7+}"
+        fake.read_bytes(7).should eq("Grüße")
+        fake.expect ") (TO john@example.com) MODSEQ 5"
+        fake.send "* SEARCH 4 (MODSEQ 917162500)"
+        fake.send "a3 OK done"
       end
       client.uid_search("UNSEEN SINCE 1-Dec-2026").should eq([3, 7, 12])
       client.uid_search(["FROM", "John Doe", "SINCE", Time.utc(2026, 12, 8), "UID", IMAP::SequenceSet.new(1..5)]).should be_empty
@@ -369,16 +369,17 @@ describe IMAP::Client do
     end
 
     it "fetches by UID with literals, merging split responses" do
-      server, client = session do |s|
-        s.expect "a1 UID FETCH 1:* (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (SUBJECT)]) (CHANGEDSINCE 12345)"
-        s.send "* 1 FETCH (UID 41 FLAGS (\\Seen) RFC822.SIZE 900 BODY[HEADER.FIELDS (SUBJECT)] {14}\r\nSubject: A\r\n\r\n MODSEQ (12346))"
-        s.send "* 2 FETCH (UID 42 BODY[HEADER.FIELDS (SUBJECT)] \"\")"
-        s.send "* 5 FETCH (FLAGS (\\Deleted))"
-        s.send "* 2 FETCH (UID 42 FLAGS ())"
-        s.send "a1 OK Fetch completed."
-        s.expect "a2 FETCH 2 FLAGS"
-        s.send "* 2 FETCH (FLAGS ())"
-        s.send "a2 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 UID FETCH 1:* (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (SUBJECT)]) (CHANGEDSINCE 12345)"
+        fake.send "* 1 FETCH (UID 41 FLAGS (\\Seen) RFC822.SIZE 900 BODY[HEADER.FIELDS (SUBJECT)] {14}\r\n" \
+                  "Subject: A\r\n\r\n MODSEQ (12346))"
+        fake.send "* 2 FETCH (UID 42 BODY[HEADER.FIELDS (SUBJECT)] \"\")"
+        fake.send "* 5 FETCH (FLAGS (\\Deleted))"
+        fake.send "* 2 FETCH (UID 42 FLAGS ())"
+        fake.send "a1 OK Fetch completed."
+        fake.expect "a2 FETCH 2 FLAGS"
+        fake.send "* 2 FETCH (FLAGS ())"
+        fake.send "a2 OK done"
       end
       items = ["UID", "FLAGS", "RFC822.SIZE", "BODY.PEEK[HEADER.FIELDS (SUBJECT)]"]
       results = client.uid_fetch(IMAP::SequenceSet.all, items, changed_since: 12345_u64)
@@ -394,18 +395,18 @@ describe IMAP::Client do
     end
 
     it "streams a section into an IO" do
-      server, client = session do |s|
-        s.expect "a1 UID FETCH 42 BODY.PEEK[1.2]<1024.11>"
-        s.send "* 3 FETCH (UID 42 BODY[1.2]<1024> {11}\r\nhello world)"
-        s.send "a1 OK done"
-        s.expect "a2 UID FETCH 42 BINARY.PEEK[2]"
-        s.send_raw "* 3 FETCH (BINARY[2] ~{4}\r\n\u0000\u0001\u0002\u0003 UID 42)\r\n"
-        s.send "a2 OK done"
-        s.expect "a3 UID FETCH 99 BODY.PEEK[]<0.10>"
-        s.send "a3 OK done"
-        s.expect "a4 UID FETCH 42 BODY.PEEK[TEXT]"
-        s.send "* 3 FETCH (UID 42 BODY[TEXT] \"short\")"
-        s.send "a4 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 UID FETCH 42 BODY.PEEK[1.2]<1024.11>"
+        fake.send "* 3 FETCH (UID 42 BODY[1.2]<1024> {11}\r\nhello world)"
+        fake.send "a1 OK done"
+        fake.expect "a2 UID FETCH 42 BINARY.PEEK[2]"
+        fake.send_raw "* 3 FETCH (BINARY[2] ~{4}\r\n\u0000\u0001\u0002\u0003 UID 42)\r\n"
+        fake.send "a2 OK done"
+        fake.expect "a3 UID FETCH 99 BODY.PEEK[]<0.10>"
+        fake.send "a3 OK done"
+        fake.expect "a4 UID FETCH 42 BODY.PEEK[TEXT]"
+        fake.send "* 3 FETCH (UID 42 BODY[TEXT] \"short\")"
+        fake.send "a4 OK done"
       end
       io = IO::Memory.new
       client.uid_fetch_section(42, "1.2", io, partial: {1024, 11}).should eq(11)
@@ -421,15 +422,15 @@ describe IMAP::Client do
     end
 
     it "stores flags and reports MODIFIED" do
-      server, client = session do |s|
-        s.expect "a1 UID STORE 7,9 (UNCHANGEDSINCE 320162338) +FLAGS.SILENT (\\Seen)"
-        s.send "* 5 FETCH (UID 7 MODSEQ (320162342))"
-        s.send "a1 OK [MODIFIED 9] Conditional STORE failed"
-        s.expect "a2 UID STORE 3 FLAGS ($Important)"
-        s.send "* 1 FETCH (UID 3 FLAGS ($Important))"
-        s.send "a2 OK done"
-        s.expect "a3 UID STORE 3 -FLAGS.SILENT (\\Flagged)"
-        s.send "a3 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 UID STORE 7,9 (UNCHANGEDSINCE 320162338) +FLAGS.SILENT (\\Seen)"
+        fake.send "* 5 FETCH (UID 7 MODSEQ (320162342))"
+        fake.send "a1 OK [MODIFIED 9] Conditional STORE failed"
+        fake.expect "a2 UID STORE 3 FLAGS ($Important)"
+        fake.send "* 1 FETCH (UID 3 FLAGS ($Important))"
+        fake.send "a2 OK done"
+        fake.expect "a3 UID STORE 3 -FLAGS.SILENT (\\Flagged)"
+        fake.send "a3 OK done"
       end
       result = client.uid_store([7, 9], [IMAP::Flags::SEEN], unchanged_since: 320162338_u64)
       result.modified.should eq([9])
@@ -441,13 +442,13 @@ describe IMAP::Client do
     end
 
     it "copies and moves with MOVE" do
-      server, client = session do |s|
-        s.expect "a1 UID COPY 1:3 Archive"
-        s.send "a1 OK [COPYUID 7 1:3 100:102] Copied"
-        s.expect "a2 UID MOVE 5 Trash"
-        s.send "* OK [COPYUID 7 5 200] Moved UIDs."
-        s.send "* 2 EXPUNGE"
-        s.send "a2 OK Move completed."
+      server, client = session do |fake|
+        fake.expect "a1 UID COPY 1:3 Archive"
+        fake.send "a1 OK [COPYUID 7 1:3 100:102] Copied"
+        fake.expect "a2 UID MOVE 5 Trash"
+        fake.send "* OK [COPYUID 7 5 200] Moved UIDs."
+        fake.send "* 2 EXPUNGE"
+        fake.send "a2 OK Move completed."
       end
       client.uid_copy(1..3, "Archive").should eq(IMAP::CopyUID.new(7, [1_u32, 2_u32, 3_u32], [100_u32, 101_u32, 102_u32]))
       client.uid_move(5, "Trash").should eq(IMAP::CopyUID.new(7, [5_u32], [200_u32]))
@@ -455,17 +456,17 @@ describe IMAP::Client do
     end
 
     it "falls back to COPY, STORE and UID EXPUNGE without MOVE" do
-      server, client = session("IMAP4rev1 UIDPLUS") do |s|
-        s.expect "a1 UID COPY 5,8 Trash"
-        s.send "a1 OK [COPYUID 7 5,8 200:201] Copied"
-        s.expect "a2 UID STORE 5,8 +FLAGS.SILENT (\\Deleted)"
-        s.send "a2 OK done"
-        s.expect "a3 UID EXPUNGE 5,8"
-        s.send "* 3 EXPUNGE"
-        s.send "* 2 EXPUNGE"
-        s.send "a3 OK done"
+      server, client = session("IMAP4rev1 UIDPLUS") do |fake|
+        fake.expect "a1 UID COPY 5,8 Trash"
+        fake.send "a1 OK [COPYUID 7 5,8 200:201] Copied"
+        fake.expect "a2 UID STORE 5,8 +FLAGS.SILENT (\\Deleted)"
+        fake.send "a2 OK done"
+        fake.expect "a3 UID EXPUNGE 5,8"
+        fake.send "* 3 EXPUNGE"
+        fake.send "* 2 EXPUNGE"
+        fake.send "a3 OK done"
       end
-      client.uid_move([8, 5], "Trash").not_nil!.destination.should eq([200, 201])
+      client.uid_move([8, 5], "Trash").should_not(be_nil).destination.should eq([200, 201])
       finish(server, client)
     end
 
@@ -477,16 +478,16 @@ describe IMAP::Client do
 
     it "appends with a synchronizing literal" do
       message = "Subject: Hi\r\n\r\nHello John\r\n"
-      server, client = session("IMAP4rev1 UIDPLUS") do |s|
-        s.expect %(a1 APPEND Sent (\\Seen) "18-Dec-2026 10:00:00 +0000" {#{message.bytesize}})
-        s.send "+ Ready for literal data"
-        s.read_bytes(message.bytesize).should eq(message)
-        s.expect ""
-        s.send "a1 OK [APPENDUID 38505 3955] APPEND completed"
-        s.expect "a2 APPEND Sent {5}"
-        s.send "a2 NO [TOOBIG] Message too large"
-        s.expect "a3 NOOP"
-        s.send "a3 OK done"
+      server, client = session("IMAP4rev1 UIDPLUS") do |fake|
+        fake.expect %(a1 APPEND Sent (\\Seen) "18-Dec-2026 10:00:00 +0000" {#{message.bytesize}})
+        fake.send "+ Ready for literal data"
+        fake.read_bytes(message.bytesize).should eq(message)
+        fake.expect ""
+        fake.send "a1 OK [APPENDUID 38505 3955] APPEND completed"
+        fake.expect "a2 APPEND Sent {5}"
+        fake.send "a2 NO [TOOBIG] Message too large"
+        fake.expect "a3 NOOP"
+        fake.send "a3 OK done"
       end
       uid = client.append("Sent", message, [IMAP::Flags::SEEN], Time.utc(2026, 12, 18, 10, 0, 0))
       uid.should eq(IMAP::AppendUID.new(38505, 3955))
@@ -497,15 +498,15 @@ describe IMAP::Client do
     end
 
     it "appends with LITERAL+ and from an IO" do
-      server, client = session do |s|
-        s.expect "a1 APPEND INBOX {5+}"
-        s.read_bytes(5).should eq("hello")
-        s.expect ""
-        s.send "a1 OK APPEND completed"
-        s.expect "a2 APPEND INBOX {3+}"
-        s.read_bytes(3).should eq("abc")
-        s.expect ""
-        s.send "a2 OK APPEND completed"
+      server, client = session do |fake|
+        fake.expect "a1 APPEND INBOX {5+}"
+        fake.read_bytes(5).should eq("hello")
+        fake.expect ""
+        fake.send "a1 OK APPEND completed"
+        fake.expect "a2 APPEND INBOX {3+}"
+        fake.read_bytes(3).should eq("abc")
+        fake.expect ""
+        fake.send "a2 OK APPEND completed"
       end
       client.append("inbox", IO::Memory.new("hello")).should be_nil
       io = IO::Memory.new("abcdef")
@@ -514,12 +515,12 @@ describe IMAP::Client do
     end
 
     it "appends binary literals only with BINARY" do
-      server, client = session("IMAP4rev1 BINARY") do |s|
-        s.expect "a1 APPEND INBOX ~{3}"
-        s.send "+ go ahead"
-        s.read_bytes(3).should eq("a\u0000b")
-        s.expect ""
-        s.send "a1 OK done"
+      server, client = session("IMAP4rev1 BINARY") do |fake|
+        fake.expect "a1 APPEND INBOX ~{3}"
+        fake.send "+ go ahead"
+        fake.read_bytes(3).should eq("a\u0000b")
+        fake.expect ""
+        fake.send "a1 OK done"
       end
       client.append("INBOX", Bytes[97, 0, 98], binary: true)
       finish(server, client)
@@ -532,16 +533,16 @@ describe IMAP::Client do
 
   describe "errors" do
     it "raises CommandError on NO and BAD and stays usable" do
-      server, client = session do |s|
-        s.expect "a1 SELECT Missing"
-        s.send "a1 NO [NONEXISTENT] Mailbox doesn't exist: Missing"
-        s.expect "a2 BOGUS"
-        s.send "a2 BAD Error in IMAP command BOGUS: Unknown command."
-        s.expect "a3 NOOP"
-        s.send "a3 OK NOOP completed."
+      server, client = session do |fake|
+        fake.expect "a1 SELECT Missing"
+        fake.send "a1 NO [NONEXISTENT] Mailbox doesn't exist: Missing"
+        fake.expect "a2 BOGUS"
+        fake.send "a2 BAD Error in IMAP command BOGUS: Unknown command."
+        fake.expect "a3 NOOP"
+        fake.send "a3 OK NOOP completed."
       end
       error = expect_raises(IMAP::CommandError, "NO [NONEXISTENT] Mailbox doesn't exist: Missing") { client.select("Missing") }
-      error.response.code.not_nil!.name.should eq("NONEXISTENT")
+      error.response.code.should_not(be_nil).name.should eq("NONEXISTENT")
       expect_raises(IMAP::CommandError, /BAD/) { client.command("BOGUS") }
       client.noop
       finish(server, client)
@@ -549,9 +550,9 @@ describe IMAP::Client do
 
     it "fails pending commands when the server disconnects" do
       events = [] of IMAP::Event
-      server, client = session do |s|
-        s.expect "a1 NOOP"
-        s.close
+      server, client = session do |fake|
+        fake.expect "a1 NOOP"
+        fake.close
       end
       client.on_event { |event| events << event }
       within { expect_raises(ConnectionError) { client.noop } }
@@ -564,23 +565,23 @@ describe IMAP::Client do
 
     it "reports BYE and the following disconnect" do
       events = [] of IMAP::Event
-      server, client = session do |s|
-        s.expect "a1 NOOP"
-        s.send "* BYE Server shutting down"
-        s.close
+      server, client = session do |fake|
+        fake.expect "a1 NOOP"
+        fake.send "* BYE Server shutting down"
+        fake.close
       end
       client.on_event { |event| events << event }
       within { expect_raises(ConnectionError, /shutting down/) { client.noop } }
       server.finish
       events[0].as(IMAP::Event::Bye).text.should eq("Server shutting down")
-      events[1].as(IMAP::Event::Disconnected).error.not_nil!.message.to_s.should contain("shutting down")
+      events[1].as(IMAP::Event::Disconnected).error.should_not(be_nil).message.to_s.should contain("shutting down")
     end
 
     it "closes the session on a protocol violation" do
       events = [] of IMAP::Event
-      server, client = session do |s|
-        s.expect "a1 NOOP"
-        s.send "* 1 FETCH (FLAGS"
+      server, client = session do |fake|
+        fake.expect "a1 NOOP"
+        fake.send "* 1 FETCH (FLAGS"
       end
       client.on_event { |event| events << event }
       within { expect_raises(ProtocolError) { client.noop } }
@@ -590,10 +591,10 @@ describe IMAP::Client do
     end
 
     it "keeps reading when an event callback raises" do
-      server, client = session do |s|
-        s.expect "a1 NOOP"
-        s.send "* 3 EXISTS"
-        s.send "a1 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 NOOP"
+        fake.send "* 3 EXISTS"
+        fake.send "a1 OK done"
       end
       client.on_event { |_| raise "boom" }
       client.noop
@@ -604,17 +605,17 @@ describe IMAP::Client do
   describe "events and IDLE" do
     it "delivers events during other commands and returns them as responses" do
       events = [] of IMAP::Event
-      server, client = session do |s|
-        s.expect "a1 NOOP"
-        s.send "* 22 EXPUNGE"
-        s.send "* 23 EXISTS"
-        s.send "* 14 FETCH (FLAGS (\\Seen \\Deleted))"
-        s.send "* OK [ALERT] Mailbox almost full"
-        s.send "a1 OK NOOP completed."
-        s.expect "a2 X-CUSTOM \"two words\" (\\Seen) 5"
-        s.send "* 24 EXISTS"
-        s.send "* X-CUSTOM done"
-        s.send "a2 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 NOOP"
+        fake.send "* 22 EXPUNGE"
+        fake.send "* 23 EXISTS"
+        fake.send "* 14 FETCH (FLAGS (\\Seen \\Deleted))"
+        fake.send "* OK [ALERT] Mailbox almost full"
+        fake.send "a1 OK NOOP completed."
+        fake.expect "a2 X-CUSTOM \"two words\" (\\Seen) 5"
+        fake.send "* 24 EXISTS"
+        fake.send "* X-CUSTOM done"
+        fake.send "a2 OK done"
       end
       client.on_event { |event| events << event }
       client.noop
@@ -631,19 +632,19 @@ describe IMAP::Client do
     it "idles until done and delivers pushed changes" do
       events = Channel(IMAP::Event).new(10)
       from_block = [] of IMAP::Event
-      server, client = session do |s|
-        s.expect "a1 IDLE"
-        s.send "+ idling"
-        s.send "* 4 EXISTS"
-        s.send "* 2 EXPUNGE"
-        s.send "* VANISHED 5:6"
-        s.send "* 1 FETCH (UID 10 FLAGS (\\Seen) MODSEQ (5))"
-        s.send "* OK [ALERT] Maintenance at noon"
-        s.send "* OK Still here"
-        s.expect "DONE"
-        s.send "a1 OK Idle completed."
-        s.expect "a2 NOOP"
-        s.send "a2 OK done"
+      server, client = session do |fake|
+        fake.expect "a1 IDLE"
+        fake.send "+ idling"
+        fake.send "* 4 EXISTS"
+        fake.send "* 2 EXPUNGE"
+        fake.send "* VANISHED 5:6"
+        fake.send "* 1 FETCH (UID 10 FLAGS (\\Seen) MODSEQ (5))"
+        fake.send "* OK [ALERT] Maintenance at noon"
+        fake.send "* OK Still here"
+        fake.expect "DONE"
+        fake.send "a1 OK Idle completed."
+        fake.expect "a2 NOOP"
+        fake.send "a2 OK done"
       end
       client.on_event { |event| events.send(event) }
       client.done # no effect outside IDLE
@@ -671,32 +672,32 @@ describe IMAP::Client do
     end
 
     it "lets the block end IDLE" do
-      server, client = session do |s|
-        s.expect "a1 IDLE"
-        s.send "+ idling"
-        s.send "* 9 EXISTS"
-        s.expect "DONE"
-        s.send "a1 OK Idle completed."
+      server, client = session do |fake|
+        fake.expect "a1 IDLE"
+        fake.send "+ idling"
+        fake.send "* 9 EXISTS"
+        fake.expect "DONE"
+        fake.send "a1 OK Idle completed."
       end
       within { client.idle { |event| client.done if event.is_a?(IMAP::Event::Exists) } }
       finish(server, client)
     end
 
     it "re-issues IDLE after the interval" do
-      server, client = session do |s|
-        s.expect "a1 IDLE"
-        s.send "+ idling"
-        s.expect "DONE"
-        s.send "a1 OK Idle completed."
-        s.expect "a2 IDLE"
-        s.send "+ idling"
-        s.expect "DONE"
-        s.send "a2 OK Idle completed."
-        s.expect "a3 IDLE"
-        s.send "+ idling"
-        s.send "* 7 EXISTS"
-        s.expect "DONE"
-        s.send "a3 OK Idle completed."
+      server, client = session do |fake|
+        fake.expect "a1 IDLE"
+        fake.send "+ idling"
+        fake.expect "DONE"
+        fake.send "a1 OK Idle completed."
+        fake.expect "a2 IDLE"
+        fake.send "+ idling"
+        fake.expect "DONE"
+        fake.send "a2 OK Idle completed."
+        fake.expect "a3 IDLE"
+        fake.send "+ idling"
+        fake.send "* 7 EXISTS"
+        fake.expect "DONE"
+        fake.send "a3 OK Idle completed."
       end
       client.idle_interval = 50.milliseconds
       count = 0
@@ -711,12 +712,12 @@ describe IMAP::Client do
     end
 
     it "raises when IDLE is rejected or the connection drops" do
-      server, client = session do |s|
-        s.expect "a1 IDLE"
-        s.send "a1 BAD IDLE not supported"
-        s.expect "a2 IDLE"
-        s.send "+ idling"
-        s.close
+      server, client = session do |fake|
+        fake.expect "a1 IDLE"
+        fake.send "a1 BAD IDLE not supported"
+        fake.expect "a2 IDLE"
+        fake.send "+ idling"
+        fake.close
       end
       expect_raises(IMAP::CommandError) { client.idle }
       within { expect_raises(ConnectionError) { client.idle } }
@@ -724,10 +725,10 @@ describe IMAP::Client do
     end
 
     it "returns when the server ends IDLE" do
-      server, client = session do |s|
-        s.expect "a1 IDLE"
-        s.send "+ idling"
-        s.send "a1 OK Idle terminated"
+      server, client = session do |fake|
+        fake.expect "a1 IDLE"
+        fake.send "+ idling"
+        fake.send "a1 OK Idle terminated"
       end
       within { client.idle }
       finish(server, client)

@@ -35,13 +35,13 @@ describe MIME::Builder do
       b.header "X-Custom", "v"
       b.text "t"
     end
-    message.headers.map(&.[0]).should eq(%w(Date From To Subject Message-ID X-Custom MIME-Version Content-Type Content-Transfer-Encoding))
+    message.headers.map(&.[0]).should eq(%w[Date From To Subject Message-ID X-Custom MIME-Version Content-Type Content-Transfer-Encoding])
   end
 
   it "uses multipart/alternative for text and HTML" do
-    message = MIME::Builder.build { |b| b.text("plain").html("<p>html</p>") }
+    message = MIME::Builder.build(&.text("plain").html("<p>html</p>"))
     message.content_type.should eq("multipart/alternative")
-    message.parts.map(&.content_type).should eq(%w(text/plain text/html))
+    message.parts.map(&.content_type).should eq(%w[text/plain text/html])
   end
 
   it "wraps HTML and inline parts in multipart/related" do
@@ -52,8 +52,8 @@ describe MIME::Builder do
     end
     message.content_type.should eq("multipart/related")
     message.content_type_params["type"].should eq("multipart/alternative")
-    message.parts.map(&.content_type).should eq(%w(multipart/alternative image/png))
-    logo = message.find_by_content_id("logo@example.com").not_nil!
+    message.parts.map(&.content_type).should eq(%w[multipart/alternative image/png])
+    logo = message.find_by_content_id("logo@example.com").should_not(be_nil)
     logo.headers["Content-ID"].should eq("<logo@example.com>")
     logo.disposition.should eq("inline")
     logo.transfer_encoding.should eq("base64")
@@ -67,19 +67,19 @@ describe MIME::Builder do
       b.attach "data.bin", IO::Memory.new(Bytes[0, 255])
     end
     message.content_type.should eq("multipart/mixed")
-    message.parts.map(&.content_type).should eq(%w(multipart/related application/pdf application/octet-stream))
+    message.parts.map(&.content_type).should eq(%w[multipart/related application/pdf application/octet-stream])
     message.attachments.map(&.filename).should eq(["report.pdf", "data.bin"])
   end
 
   it "builds attachments without any body" do
-    message = MIME::Builder.build { |b| b.attach("a.txt", "x") }
+    message = MIME::Builder.build(&.attach("a.txt", "x"))
     message.content_type.should eq("multipart/mixed")
     message.parts.size.should eq(1)
   end
 
   it "sends inline parts without HTML as attachments of a mixed message" do
     message = MIME::Builder.build { |b| b.text("t").inline("a.png", Bytes[1], content_id: "a") }
-    message.parts.map(&.content_type).should eq(%w(text/plain image/png))
+    message.parts.map(&.content_type).should eq(%w[text/plain image/png])
   end
 
   it "builds an empty text message without content" do
@@ -169,17 +169,17 @@ describe MIME::Builder do
     end
     output = original.to_s
     crlf_only?(output).should be_true
-    output.lines.each(&.chomp.bytesize.should(be <= 998))
+    output.each_line(&.chomp.bytesize.should(be <= 998))
     parsed = MIME::Message.parse(output)
     parsed.warnings.should be_empty
     parsed.all_parts.flat_map(&.warnings).should be_empty
     parsed.subject.should eq("Round trip ✓")
-    parsed.text_body.not_nil!.text.should eq("Plain text with ünïcödé and a long line #{"x" * 1200}\nend")
-    parsed.html_body.not_nil!.text.should eq("<p>HTML</p>")
-    parsed.find_by_content_id("logo").not_nil!.decoded_body.should eq(Bytes[1, 2, 3])
+    parsed.text_body.should_not(be_nil).text.should eq("Plain text with ünïcödé and a long line #{"x" * 1200}\nend")
+    parsed.html_body.should_not(be_nil).text.should eq("<p>HTML</p>")
+    parsed.find_by_content_id("logo").should_not(be_nil).decoded_body.should eq(Bytes[1, 2, 3])
     parsed.attachments.map(&.filename).should eq(["report.pdf", "forwarded.eml"])
     parsed.attachments[0].decoded_body.should eq(pdf)
-    parsed.attachments[1].message.not_nil!.subject.should eq("inner")
+    parsed.attachments[1].message.should_not(be_nil).subject.should eq("inner")
     parsed.to_s.should eq(output)
   end
 end

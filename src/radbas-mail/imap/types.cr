@@ -277,7 +277,7 @@ module Radbas::Mail::IMAP
 
     # `mailbox@host`, or just the mailbox if the host is missing.
     def email : String?
-      return nil unless mailbox = @mailbox
+      return unless mailbox = @mailbox
       (host = @host) ? "#{mailbox}@#{host}" : mailbox
     end
 
@@ -554,7 +554,7 @@ module Radbas::Mail::IMAP
     end
 
     private def parse_date(text : String?) : Time?
-      return nil unless text
+      return unless text
       Time.parse(text.strip, "%d-%b-%Y %H:%M:%S %z", Time::Location::UTC)
     rescue Time::Format::Error
       nil
@@ -564,11 +564,11 @@ module Radbas::Mail::IMAP
   # COPYUID data (UIDPLUS): `source[i]` was copied to `destination[i]`.
   record CopyUID, uid_validity : UInt32, source : Array(UInt32), destination : Array(UInt32) do
     def self.from(code : ResponseCode?) : self?
-      return nil unless code && code.name == "COPYUID"
+      return unless code && code.name == "COPYUID"
       validity = Decode.u32(code.data[0]?)
       source = Decode.str(code.data[1]?)
       destination = Decode.str(code.data[2]?)
-      return nil unless validity && source && destination
+      return unless validity && source && destination
       new(validity, SequenceSet.new(source).to_a, SequenceSet.new(destination).to_a)
     rescue ArgumentError
       nil
@@ -578,7 +578,7 @@ module Radbas::Mail::IMAP
   # APPENDUID data (UIDPLUS).
   record AppendUID, uid_validity : UInt32, uid : UInt32 do
     def self.from(code : ResponseCode?) : self?
-      return nil unless code && code.name == "APPENDUID"
+      return unless code && code.name == "APPENDUID"
       validity = Decode.u32(code.data[0]?)
       uid = Decode.str(code.data[1]?).try { |set| SequenceSet.new(set).to_a.first? }
       validity && uid ? new(validity, uid) : nil
@@ -686,24 +686,30 @@ module Radbas::Mail::IMAP
       if response.is_a?(Tagged)
         return response.code.try(&.name) == "ALERT" ? Alert.new(response.text) : nil
       end
-      return nil unless response.is_a?(Untagged)
+      return unless response.is_a?(Untagged)
       case response.name
-      when "EXISTS"  then response.number.try { |n| Exists.new(n) }
-      when "EXPUNGE" then response.number.try { |n| Expunge.new(n) }
-      when "BYE"     then Bye.new(response.text)
-      when "VANISHED"
-        earlier = Decode.strings(response.data[0]?).any? { |tag| tag.upcase == "EARLIER" }
-        Decode.str(response.data.last?).try { |set| Vanished.new(SequenceSet.new(set), earlier) }
-      when "FETCH"
-        items = FetchResult.items(response)
-        return nil unless items.has_key?("FLAGS")
-        modseq = Decode.u64(Decode.list(items["MODSEQ"]?)[0]?)
-        FlagsChanged.new(response.number || 0_u32, Decode.u32(items["UID"]?), Decode.strings(items["FLAGS"]), modseq)
+      when "EXISTS"   then response.number.try { |number| Exists.new(number) }
+      when "EXPUNGE"  then response.number.try { |number| Expunge.new(number) }
+      when "BYE"      then Bye.new(response.text)
+      when "VANISHED" then vanished(response)
+      when "FETCH"    then flags_changed(response)
       when "OK", "NO", "BAD"
         response.code.try(&.name) == "ALERT" ? Alert.new(response.text) : nil
       end
     rescue ArgumentError
       nil
+    end
+
+    private def self.vanished(response : Untagged) : Vanished?
+      earlier = Decode.strings(response.data[0]?).any? { |tag| tag.upcase == "EARLIER" }
+      Decode.str(response.data.last?).try { |set| Vanished.new(SequenceSet.new(set), earlier) }
+    end
+
+    private def self.flags_changed(response : Untagged) : FlagsChanged?
+      items = FetchResult.items(response)
+      return unless items.has_key?("FLAGS")
+      modseq = Decode.u64(Decode.list(items["MODSEQ"]?)[0]?)
+      FlagsChanged.new(response.number || 0_u32, Decode.u32(items["UID"]?), Decode.strings(items["FLAGS"]), modseq)
     end
   end
 end
