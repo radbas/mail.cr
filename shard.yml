@@ -1,0 +1,9 @@
+name: radbas-mail
+version: 0.1.0
+
+authors:
+  - Johannes Rabausch <mail@jrabausch.de>
+
+crystal: '>= 1.22.3'
+
+license: MIT
