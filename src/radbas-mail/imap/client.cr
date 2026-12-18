@@ -16,7 +16,7 @@ require "./fetch_result"
 require "./uidplus"
 require "./namespace"
 require "./event"
-require "./client/session"
+require "./session"
 
 module Radbas::Mail::IMAP
   # One IMAP session (RFC 3501/9051) with typed results and push events.
@@ -44,7 +44,7 @@ module Radbas::Mail::IMAP
   # Message commands are UID-based; `#fetch` is the only sequence-number command.
   #
   # The protocol machinery (reader fiber, command transmission, IDLE loop) is in
-  # `client/session.cr`.
+  # `session.cr`.
   class Client
     # Read timeout used by `.open`. The server may stay silent during IDLE for up to
     # `idle_interval`, so this must be longer than that.

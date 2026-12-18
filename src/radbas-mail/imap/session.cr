@@ -1,7 +1,7 @@
-require "../response"
-require "../parser"
-require "../encoder"
-require "../event"
+require "./response"
+require "./parser"
+require "./encoder"
+require "./event"
 
 module Radbas::Mail::IMAP
   # The protocol machinery behind the public commands in `client.cr`: session setup,

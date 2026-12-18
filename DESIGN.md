@@ -178,7 +178,7 @@ MIME defines no errors, because it is lenient by design.
 | `envelope.cr`, `body_structure.cr`, `fetch_result.cr` | `Envelope`, `Address`; `BodyStructure`; `FetchResult`, `StoreResult` |
 | `uidplus.cr`, `namespace.cr`, `event.cr` | `CopyUID`, `AppendUID`; `Namespaces`; `Event` and its subtypes |
 | `client.cr` | The public commands |
-| `client/session.cr` | Session setup, the reader fiber, command/response correlation, literals and the IDLE loop |
+| `session.cr` | Session setup, the reader fiber, command/response correlation, literals and the IDLE loop |
 
 #### Client API (grouped)
 
