@@ -1,0 +1,10 @@
+Layout/LineLength:
+  Enabled: true
+
+Lint/SpecFilename:
+  IgnoredPaths:
+    - spec/support/**
+    - spec/fixtures/**
+    - spec/data/**
+    - spec/**/spec_helper.cr
+    - spec/**/*_helper.cr
