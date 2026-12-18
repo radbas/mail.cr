@@ -1,7 +1,8 @@
 # Messages
 
-`MIME` builds, serializes and parses RFC 5322/MIME messages. It is pure data: no I/O, and the parser never raises on
-malformed mail.
+`MIME` builds, serializes and parses RFC 5322/MIME messages. It is pure data: no I/O, no global state, and the parser
+never raises on malformed mail. Separate builders and messages can be used on any thread, but one instance must not be
+changed from two fibers at once.
 
 ## Building
 

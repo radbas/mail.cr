@@ -1,7 +1,7 @@
 # Reading mailboxes
 
-`IMAP::Client` is one IMAP session with typed results. Its methods are safe to call from several fibers: commands
-run one at a time. Changes the server pushes arrive as [events](events.md).
+`IMAP::Client` is one IMAP session with typed results. Its methods are safe to call from several fibers, also on
+different threads (`-Dpreview_mt`): commands run one at a time. Changes the server pushes arrive as [events](events.md).
 
 ```crystal
 IMAP::Client.open("imap.example.com") do |imap|

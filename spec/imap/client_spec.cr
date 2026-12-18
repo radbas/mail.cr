@@ -821,4 +821,98 @@ describe IMAP::Client do
       finish(server, client)
     end
   end
+
+  # These run on several threads with `-Dpreview_mt`.
+  describe "concurrency" do
+    it "runs commands from many fibers while events and capabilities arrive" do
+      count = 20
+      server, client = session do |fake|
+        count.times do |i|
+          line = fake.read_line
+          tag, command = line.split(' ', 2)
+          raise "Unexpected command #{line.inspect}" unless command == "NOOP"
+          fake.send "* CAPABILITY IMAP4rev1 IDLE X-ROUND#{i}"
+          fake.send "* #{i + 1} EXISTS"
+          fake.send "#{tag} OK done"
+        end
+      end
+      events = Atomic(Int32).new(0)
+      results = Channel(Exception?).new(count + 1)
+      spawn do
+        count.times do
+          client.on_event { events.add(1) }
+          Fiber.yield
+        end
+        results.send(nil)
+      rescue ex
+        results.send(ex)
+      end
+      count.times do
+        spawn do
+          client.noop
+          client.capable?("IDLE").should be_true
+          results.send(nil)
+        rescue ex
+          results.send(ex)
+        end
+      end
+      (count + 1).times do
+        select
+        when ex = results.receive then raise ex if ex
+        when timeout(5.seconds) then raise "Fibers did not finish"
+        end
+      end
+      client.capabilities.should contain("X-ROUND#{count - 1}")
+      events.get.should be > 0
+      finish(server, client)
+    end
+
+    it "never leaves a done signal for the next IDLE" do
+      rounds = 30
+      allowed = Atomic(Bool).new(false)
+      server, client = session do |fake|
+        rounds.times do |i|
+          tag = "a#{i + 1}"
+          fake.expect "#{tag} IDLE"
+          fake.send "+ idling"
+          fake.send "* #{i + 1} EXISTS"
+          fake.expect "DONE"
+          raise "#{tag} IDLE ended before done was called" unless allowed.get
+          fake.send "#{tag} OK Idle completed."
+        end
+      end
+      exists = Channel(Nil).new(rounds)
+      client.on_event { |event| exists.send(nil) if event.is_a?(IMAP::Event::Exists) }
+      rounds.times do
+        allowed.set(false)
+        result = Channel(Exception?).new(1)
+        spawn do
+          client.idle
+          result.send(nil)
+        rescue ex
+          result.send(ex)
+        end
+        select
+        when exists.receive
+        when timeout(3.seconds) then raise "No event during IDLE"
+        end
+        sleep 2.milliseconds
+        allowed.set(true)
+        # Keep calling done while IDLE ends, racing with its cleanup.
+        deadline = Time.instant + 3.seconds
+        loop do
+          client.done
+          select
+          when ex = result.receive
+            raise ex if ex
+            break
+          else
+            raise "IDLE did not end" if Time.instant > deadline
+            Fiber.yield
+          end
+        end
+      end
+      finish(server, client)
+    end
+  end
 end

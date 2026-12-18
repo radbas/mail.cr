@@ -17,6 +17,11 @@ module Radbas::Mail::Transport
   #
   # All I/O failures are raised as `ConnectionError`, after which the connection is closed.
   # Wire traffic is logged at `debug` level; writes flagged as `sensitive` are redacted.
+  #
+  # One fiber may read while another writes (as `IMAP::Client` does); `#close` may be
+  # called from any fiber. Over TLS, reading and writing on different threads relies on
+  # OpenSSL tolerating concurrent `SSL_read` and `SSL_write` on one connection, which it
+  # does not formally guarantee.
   class Connection
     DEFAULT_MAX_LINE_LENGTH = 1024 * 1024
 
@@ -24,10 +29,11 @@ module Radbas::Mail::Transport
     LOG_LIMIT = 512
 
     getter? tls : Bool = false
-    getter? closed : Bool = false
     property max_line_length : Int32 = DEFAULT_MAX_LINE_LENGTH
 
     @tcp : TCPSocket?
+    # Atomic, because a protocol reader fiber and the caller may close at the same time.
+    @closed = Atomic(Bool).new(false)
 
     # Opens a TCP connection. With `TLS::Implicit` the TLS handshake happens immediately;
     # `TLS::StartTLS` opens a plain connection that the caller upgrades with `#starttls`.
@@ -139,16 +145,19 @@ module Radbas::Mail::Transport
       Log.debug { "TLS established" }
     end
 
+    def closed? : Bool
+      @closed.get
+    end
+
     def close : Nil
-      return if @closed
-      @closed = true
+      return if @closed.swap(true)
       @io.close
     rescue IO::Error | OpenSSL::Error
       # Already broken; nothing left to release.
     end
 
     private def io_op(&)
-      raise ConnectionError.new("Connection is closed") if @closed
+      raise ConnectionError.new("Connection is closed") if closed?
       yield
     rescue IO::EOFError
       raise eof_error

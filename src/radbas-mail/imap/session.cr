@@ -100,8 +100,10 @@ module Radbas::Mail::IMAP
 
     private def publish(event : Event?) : Nil
       return unless event
-      @handlers.each { |handler| notify(handler, event) }
-      @idle_handler.try { |handler| notify(handler, event) }
+      # Snapshot under the lock; the callbacks run without it.
+      handlers, idle_handler = @state_lock.synchronize { {@handlers, @idle_handler} }
+      handlers.each { |handler| notify(handler, event) }
+      idle_handler.try { |handler| notify(handler, event) }
     end
 
     private def notify(handler : Event ->, event : Event) : Nil
@@ -127,15 +129,16 @@ module Radbas::Mail::IMAP
     # The error to report for a disconnect: `nil` after `#logout` or `#close`, and the
     # server's BYE text if it sent one.
     private def disconnect_error(error : Exception) : Exception?
-      return if @closing
+      return if @state_lock.synchronize { @closing }
       bye = @bye
       return error unless error.is_a?(ConnectionError) && bye
       ConnectionError.new("Server closed the connection: #{bye}", cause: error)
     end
 
     private def update_capabilities(response : Response) : Nil
-      data = capability_data(response)
-      @capabilities = data.compact_map(&.as?(String).try(&.upcase)) if data
+      return unless data = capability_data(response)
+      capabilities = data.compact_map(&.as?(String).try(&.upcase))
+      @state_lock.synchronize { @capabilities = capabilities }
     end
 
     # The list of a `* CAPABILITY` response or of a `[CAPABILITY ...]` response code.

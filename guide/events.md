@@ -1,7 +1,8 @@
 # Push events
 
 An `IMAP::Client` reads all server responses on its own fiber and publishes each change as an `IMAP::Event`.
-Callbacks run on that reader fiber and must not call the client, so forward events to a channel:
+Callbacks run on that reader fiber, possibly on another thread, and must not call the client, so forward events to a
+channel:
 
 ```crystal
 events = Channel(IMAP::Event).new(64)

@@ -41,6 +41,10 @@ module Radbas::Mail::IMAP
   # get `Event::Disconnected` and a waiting command raises `ConnectionError` (or the
   # `ProtocolError` that broke the stream).
   #
+  # Thread safety: a client may be shared by fibers on different threads (`-Dpreview_mt`
+  # or a parallel execution context). State shared with the reader fiber is guarded by a
+  # lock. Callbacks may run on another thread than the fiber that registered them.
+  #
   # Message commands are UID-based; `#fetch` is the only sequence-number command.
   #
   # The protocol machinery (reader fiber, command transmission, IDLE loop) is in
@@ -63,7 +67,9 @@ module Radbas::Mail::IMAP
 
     # Serializes public commands; reentrant so that commands can build on each other.
     @command_mutex = Mutex.new(:reentrant)
-    # Guards the state shared with the reader fiber (`@pending`, `@closed`).
+    # Guards the state shared with the reader fiber (`@pending`, `@closed`, `@closing`,
+    # `@capabilities`, `@enabled`, `@handlers`, `@idle_handler`, `@idling`). Never held
+    # while waiting for I/O or calling user code.
     @state_lock = Mutex.new
     @pending : Pending?
     @tag = 0
@@ -154,7 +160,8 @@ module Radbas::Mail::IMAP
     # Registers a callback for server-pushed events. Callbacks run on the reader fiber
     # and must not call the client; forward events to a `Channel` instead.
     def on_event(&block : Event ->) : Nil
-      @handlers << block
+      # Copy-on-write, so that `#publish` can iterate a snapshot without the lock.
+      @state_lock.synchronize { @handlers = @handlers + [block] }
     end
 
     def closed? : Bool
@@ -164,8 +171,8 @@ module Radbas::Mail::IMAP
     # The server capabilities, uppercased. Cached; refreshed after authentication.
     def capabilities : Array(String)
       @command_mutex.synchronize do
-        run(&.atom("CAPABILITY")) unless @capabilities
-        @capabilities ||= [] of String
+        run(&.atom("CAPABILITY")) unless @state_lock.synchronize { @capabilities }
+        @state_lock.synchronize { @capabilities ||= [] of String }
       end
     end
 
@@ -175,7 +182,7 @@ module Radbas::Mail::IMAP
 
     # Extensions enabled with `#enable`, uppercased.
     def enabled : Set(String)
-      @enabled.dup
+      @state_lock.synchronize { @enabled.dup }
     end
 
     # ENABLE (RFC 5161), for example `enable("QRESYNC")` or `enable("UTF8=ACCEPT")`.
@@ -187,7 +194,7 @@ module Radbas::Mail::IMAP
         capabilities.each { |capability| encoder.atom(capability) }
       end
       enabled = responses(untagged, "ENABLED").flat_map { |response| Decode.strings(response.data) }
-      enabled.each { |capability| @enabled << capability.upcase }
+      @state_lock.synchronize { enabled.each { |capability| @enabled << capability.upcase } }
       enabled
     end
 
@@ -266,7 +273,7 @@ module Radbas::Mail::IMAP
     # LOGOUT, then closes the connection. Errors are ignored.
     def logout : Nil
       return if closed?
-      @closing = true
+      @state_lock.synchronize { @closing = true }
       begin
         run(&.atom("LOGOUT"))
       rescue Error
@@ -276,7 +283,7 @@ module Radbas::Mail::IMAP
 
     # Closes the connection without LOGOUT and waits briefly for the reader to stop.
     def close : Nil
-      @closing = true
+      @state_lock.synchronize { @closing = true }
       @connection.close
       return if Fiber.current == @reader
       select
@@ -539,15 +546,20 @@ module Radbas::Mail::IMAP
     # every `idle_interval`.
     def idle(&block : Event ->) : Nil
       @command_mutex.synchronize do
-        @idle_handler = block
-        @idling = true
+        @state_lock.synchronize do
+          @idle_handler = block
+          @idling = true
+        end
         begin
           while idle_once
           end
         ensure
-          @idling = false
-          @idle_handler = nil
-          discard_idle_done
+          # Under the lock, so that a concurrent `#done` cannot leave a stale signal.
+          @state_lock.synchronize do
+            @idling = false
+            @idle_handler = nil
+            discard_idle_done
+          end
         end
       end
     end
@@ -559,10 +571,12 @@ module Radbas::Mail::IMAP
 
     # Ends a running `#idle`. Does nothing when no IDLE is running.
     def done : Nil
-      return unless @idling
-      select
-      when @idle_done.send(nil)
-      else
+      @state_lock.synchronize do
+        next unless @idling
+        select
+        when @idle_done.send(nil)
+        else
+        end
       end
     end
 
@@ -610,7 +624,7 @@ module Radbas::Mail::IMAP
       raise AuthenticationError.new("Authentication failed: #{tagged.text}") if tagged.status.no?
       raise CommandError.new(tagged) unless tagged.ok?
       fresh = tagged.code.try(&.name) == "CAPABILITY" || untagged.any?(&.name.==("CAPABILITY"))
-      @capabilities = nil unless fresh
+      @state_lock.synchronize { @capabilities = nil } unless fresh
     end
 
     private def open_mailbox(
@@ -620,7 +634,7 @@ module Radbas::Mail::IMAP
       qresync : QResync?,
     ) : MailboxStatus
       @command_mutex.synchronize do
-        enable("QRESYNC") if qresync && !@enabled.includes?("QRESYNC")
+        enable("QRESYNC") if qresync && !enabled?("QRESYNC")
         untagged, tagged = run do |encoder|
           encoder.atom(command).mailbox(mailbox)
           if qresync
@@ -717,7 +731,11 @@ module Radbas::Mail::IMAP
     end
 
     private def utf8? : Bool
-      @enabled.includes?("UTF8=ACCEPT") || @enabled.includes?("UTF8=ONLY")
+      @state_lock.synchronize { @enabled.includes?("UTF8=ACCEPT") || @enabled.includes?("UTF8=ONLY") }
+    end
+
+    private def enabled?(capability : String) : Bool
+      @state_lock.synchronize { @enabled.includes?(capability) }
     end
   end
 end
