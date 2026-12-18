@@ -1,5 +1,5 @@
 name: radbas-mail
-version: 0.1.0
+version: 0.1.1
 description: SMTP, IMAP and MIME for Crystal.
 repository: https://github.com/radbas/mail.cr
 
