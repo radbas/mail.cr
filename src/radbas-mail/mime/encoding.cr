@@ -13,6 +13,9 @@ module Radbas::Mail::MIME
 
     HEX = "0123456789ABCDEF"
 
+    # Longest line, in bytes without CRLF, that may be sent as `7bit` (RFC 5322 §2.1.1).
+    MAX_LINE_LENGTH = 998
+
     # Encodes *data* as Base64 with 76-character lines separated by CRLF.
     # The result ends with CRLF unless it is empty.
     def base64_encode(data : Bytes | String) : String
@@ -105,12 +108,12 @@ module Radbas::Mail::MIME
     def choose(data : Bytes, text : Bool) : String
       return "7bit" if seven_bit?(data)
       return "base64" unless text
-      non_ascii = data.count { |byte| byte >= 0x80 || (byte < 0x20 && byte != 0x0D && byte != 0x0A && byte != 0x09) }
-      non_ascii * 3 < data.size ? "quoted-printable" : "base64"
+      escaped = data.count { |byte| byte >= 0x80 || (byte < 0x20 && !byte.in?(0x09, 0x0A, 0x0D)) }
+      escaped * 3 < data.size ? "quoted-printable" : "base64"
     end
 
     # True if *data* is ASCII without NUL, uses only CRLF line breaks and has no line
-    # longer than 998 bytes, so it can be sent as `7bit`.
+    # longer than `MAX_LINE_LENGTH` bytes, so it can be sent as `7bit`.
     def seven_bit?(data : Bytes) : Bool
       line = 0
       data.each_with_index do |byte, i|
@@ -123,17 +126,31 @@ module Radbas::Mail::MIME
           line = -1
         end
         line += 1
-        return false if line > 998
+        return false if line > MAX_LINE_LENGTH
       end
       true
+    end
+
+    # :nodoc:
+    # Writes *byte* as two uppercase hex digits.
+    def write_hex(io : IO, byte : UInt8) : Nil
+      io << HEX[byte >> 4] << HEX[byte & 0x0F]
+    end
+
+    # :nodoc:
+    # The byte encoded by the two hex digits at *index* of *bytes*, or `nil` if there
+    # are no two hex digits.
+    def hex_byte(bytes : Bytes, index : Int) : UInt8?
+      high = bytes[index]?.try(&.unsafe_chr.to_i?(16))
+      low = bytes[index + 1]?.try(&.unsafe_chr.to_i?(16))
+      (high * 16 + low).to_u8 if high && low
     end
 
     private def qp_encode_line(io : IO, bytes : Bytes) : Nil
       column = 0
       bytes.each_with_index do |byte, i|
         last = i == bytes.size - 1
-        literal = (byte >= 33 && byte <= 126 && byte != '='.ord) ||
-                  ((byte == 0x20 || byte == 0x09) && !last)
+        literal = (33 <= byte <= 126 && byte != '='.ord) || (byte.in?(0x20, 0x09) && !last)
         width = literal ? 1 : 3
         # Keep room for the soft break `=`, unless this is the last char of the line.
         limit = last ? LINE_LENGTH : LINE_LENGTH - 1
@@ -144,7 +161,8 @@ module Radbas::Mail::MIME
         if literal
           io.write_byte(byte)
         else
-          io << '=' << HEX[byte >> 4] << HEX[byte & 0x0F]
+          io << '='
+          write_hex(io, byte)
         end
         column += width
       end
@@ -157,10 +175,8 @@ module Radbas::Mail::MIME
       while i < line.size
         byte = line[i]
         if byte == '='.ord
-          high = line[i + 1]?.try(&.unsafe_chr.to_i?(16))
-          low = line[i + 2]?.try(&.unsafe_chr.to_i?(16))
-          if high && low
-            io.write_byte((high * 16 + low).to_u8)
+          if decoded = hex_byte(line, i + 1)
+            io.write_byte(decoded)
             i += 3
             next
           end
@@ -174,7 +190,7 @@ module Radbas::Mail::MIME
 
     private def rstrip_blank(line : Bytes) : Bytes
       size = line.size
-      while size > 0 && (line[size - 1] == 0x20 || line[size - 1] == 0x09)
+      while size > 0 && line[size - 1].in?(0x20, 0x09)
         size -= 1
       end
       line[0, size]

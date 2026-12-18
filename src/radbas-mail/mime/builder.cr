@@ -11,7 +11,11 @@ module Radbas::Mail::MIME
   #   b.subject "Grüße"
   #   b.text "Hello"
   #   b.html "<p>Hello <img src=\"cid:logo@example.com\"></p>"
-  #   b.inline "logo.png", png_bytes, content_id: "logo@example.com"
+  #   b.inline(
+  #     "logo.png",
+  #     png_bytes,
+  #     content_id: "logo@example.com"
+  #   )
   #   b.attach "report.pdf", pdf_bytes
   # end
   # ```
@@ -25,12 +29,25 @@ module Radbas::Mail::MIME
     # Content types guessed from file name extensions; anything else is
     # `application/octet-stream`.
     CONTENT_TYPES = {
-      "txt" => "text/plain", "html" => "text/html", "htm" => "text/html", "csv" => "text/csv",
-      "ics" => "text/calendar", "pdf" => "application/pdf", "zip" => "application/zip",
-      "json" => "application/json", "xml" => "application/xml", "png" => "image/png",
-      "jpg" => "image/jpeg", "jpeg" => "image/jpeg", "gif" => "image/gif",
-      "webp" => "image/webp", "svg" => "image/svg+xml", "eml" => "message/rfc822",
+      "txt"  => "text/plain",
+      "html" => "text/html",
+      "htm"  => "text/html",
+      "csv"  => "text/csv",
+      "ics"  => "text/calendar",
+      "pdf"  => "application/pdf",
+      "zip"  => "application/zip",
+      "json" => "application/json",
+      "xml"  => "application/xml",
+      "png"  => "image/png",
+      "jpg"  => "image/jpeg",
+      "jpeg" => "image/jpeg",
+      "gif"  => "image/gif",
+      "webp" => "image/webp",
+      "svg"  => "image/svg+xml",
+      "eml"  => "message/rfc822",
     }
+
+    DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
     @from = [] of Address
     @sender : Address?
@@ -141,14 +158,35 @@ module Radbas::Mail::MIME
     end
 
     # Adds an attachment. The content type is guessed from *filename* if not given.
-    def attach(filename : String, data : Bytes | IO | String, content_type : String? = nil) : self
-      @attachments << file_part(filename, data, content_type, "attachment", nil)
+    def attach(
+      filename : String,
+      data : Bytes | IO | String,
+      content_type : String? = nil,
+    ) : self
+      @attachments << file_part(
+        filename,
+        data,
+        content_type,
+        disposition: "attachment",
+        content_id: nil,
+      )
       self
     end
 
     # Adds an inline part (an image referenced from the HTML as `cid:content_id`).
-    def inline(filename : String, data : Bytes | IO | String, content_id : String, content_type : String? = nil) : self
-      @inlines << file_part(filename, data, content_type, "inline", strip_id(content_id))
+    def inline(
+      filename : String,
+      data : Bytes | IO | String,
+      content_id : String,
+      content_type : String? = nil,
+    ) : self
+      @inlines << file_part(
+        filename,
+        data,
+        content_type,
+        disposition: "inline",
+        content_id: strip_id(content_id),
+      )
       self
     end
 
@@ -159,12 +197,32 @@ module Radbas::Mail::MIME
       message.body = root.body
       headers = message.headers
       headers.add("Date", Time::Format::RFC_2822.format(@date || Time.local))
-      add_addresses(headers, "From", @from)
+      add_addresses(
+        headers,
+        "From",
+        @from,
+      )
       @sender.try { |sender| headers.add("Sender", sender.to_s) }
-      add_addresses(headers, "To", @to)
-      add_addresses(headers, "Cc", @cc)
-      add_addresses(headers, "Bcc", @bcc)
-      add_addresses(headers, "Reply-To", @reply_to)
+      add_addresses(
+        headers,
+        "To",
+        @to,
+      )
+      add_addresses(
+        headers,
+        "Cc",
+        @cc,
+      )
+      add_addresses(
+        headers,
+        "Bcc",
+        @bcc,
+      )
+      add_addresses(
+        headers,
+        "Reply-To",
+        @reply_to,
+      )
       @subject.try { |subject| headers.add("Subject", EncodedWord.encode(subject)) }
       headers.add("Message-ID", "<#{@message_id || generate_id}>")
       @in_reply_to.try { |id| headers.add("In-Reply-To", "<#{id}>") }
@@ -181,7 +239,11 @@ module Radbas::Mail::MIME
       content = text && html ? multipart("alternative", [text, html]) : text || html
       attachments = @attachments.dup
       if content && html && !@inlines.empty?
-        content = multipart("related", [content] + @inlines, {"type" => content.content_type})
+        content = multipart(
+          "related",
+          [content] + @inlines,
+          {"type" => content.content_type},
+        )
       else
         attachments = @inlines + attachments
       end
@@ -194,23 +256,23 @@ module Radbas::Mail::MIME
     private def text_part(body : String, subtype : String) : Part
       data = body.gsub(/\r\n|\r|\n/, "\r\n").to_slice
       encoding = Encoding.choose(data, text: true)
-      part = Part.new(body: encode(data, encoding, text: true))
+      part = Part.new(body: encode(data, encoding))
       part.headers.add("Content-Type", "text/#{subtype}; charset=utf-8")
       part.headers.add("Content-Transfer-Encoding", encoding)
       part
     end
 
-    private def file_part(filename : String, data : Bytes | IO | String, content_type : String?,
-                          disposition : String, content_id : String?) : Part
+    private def file_part(
+      filename : String,
+      data : Bytes | IO | String,
+      content_type : String?,
+      disposition : String,
+      content_id : String?,
+    ) : Part
       bytes = data.is_a?(IO) ? data.getb_to_end : data.to_slice
-      type = content_type || CONTENT_TYPES[File.extname(filename).lchop('.').downcase]? || "application/octet-stream"
-      encoding = if type.downcase.starts_with?("message/")
-                   # RFC 2046 §5.2.1: no base64 or quoted-printable for messages.
-                   Encoding.seven_bit?(bytes) ? "7bit" : "8bit"
-                 else
-                   Encoding.choose(bytes, text: false)
-                 end
-      part = Part.new(body: encode(bytes, encoding, text: false))
+      type = content_type || guess_content_type(filename)
+      encoding = file_encoding(type, bytes)
+      part = Part.new(body: encode(bytes, encoding))
       part.headers.add("Content-Type", Headers.format_parameters(type, {"name" => filename}))
       part.headers.add("Content-Disposition", Headers.format_parameters(disposition, {"filename" => filename}))
       content_id.try { |id| part.headers.add("Content-ID", "<#{id}>") }
@@ -219,31 +281,54 @@ module Radbas::Mail::MIME
       part
     end
 
-    private def multipart(subtype : String, children : Array(Part), params = {} of String => String) : Part
-      boundary = "=_#{Random::Secure.hex(16)}"
-      while children.any? { |child| contains?(child, boundary) }
-        boundary = "=_#{Random::Secure.hex(16)}"
-      end
+    private def guess_content_type(filename : String) : String
+      CONTENT_TYPES[File.extname(filename).lchop('.').downcase]? || DEFAULT_CONTENT_TYPE
+    end
+
+    # The transfer encoding of a file part.
+    private def file_encoding(type : String, bytes : Bytes) : String
+      return Encoding.choose(bytes, text: false) unless type.downcase.starts_with?("message/")
+      # RFC 2046 §5.2.1: no base64 or quoted-printable for messages.
+      Encoding.seven_bit?(bytes) ? "7bit" : "8bit"
+    end
+
+    private def multipart(
+      subtype : String,
+      children : Array(Part),
+      params = {} of String => String,
+    ) : Part
+      params = {"boundary" => unique_boundary(children)}.merge(params)
       part = Part.new(parts: children)
-      part.headers.add("Content-Type", Headers.format_parameters("multipart/#{subtype}", {"boundary" => boundary}.merge(params)))
+      part.headers.add("Content-Type", Headers.format_parameters("multipart/#{subtype}", params))
       part
     end
 
-    private def contains?(part : Part, boundary : String) : Bool
-      found = false
-      part.each_part { |child| found ||= String.new(child.body).includes?(boundary) }
-      found
+    # A random boundary that does not occur in the bodies of *children*.
+    private def unique_boundary(children : Array(Part)) : String
+      loop do
+        boundary = "=_#{Random::Secure.hex(16)}"
+        return boundary unless children.any? { |child| contains?(child, boundary) }
+      end
     end
 
-    private def encode(data : Bytes, encoding : String, text : Bool) : Bytes
+    private def contains?(part : Part, boundary : String) : Bool
+      part.all_parts.any? { |child| String.new(child.body).includes?(boundary) }
+    end
+
+    # Applies the transfer encoding. Only text parts are ever quoted-printable.
+    private def encode(data : Bytes, encoding : String) : Bytes
       case encoding
       when "base64"           then Encoding.base64_encode(data).to_slice
-      when "quoted-printable" then Encoding.qp_encode(data, text: text).to_slice
+      when "quoted-printable" then Encoding.qp_encode(data, text: true).to_slice
       else                         data
       end
     end
 
-    private def add_addresses(headers : Headers, name : String, addresses : Array(Address)) : Nil
+    private def add_addresses(
+      headers : Headers,
+      name : String,
+      addresses : Array(Address),
+    ) : Nil
       headers.add(name, Address.format_list(addresses)) unless addresses.empty?
     end
 

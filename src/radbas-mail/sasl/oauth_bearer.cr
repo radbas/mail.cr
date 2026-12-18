@@ -3,7 +3,12 @@ require "./mechanism"
 module Radbas::Mail::SASL
   # RFC 7628 OAUTHBEARER. The access token is supplied by the caller.
   class OAuthBearer < Mechanism
-    def initialize(@username : String, @token : String, @host : String? = nil, @port : Int32? = nil)
+    def initialize(
+      @username : String,
+      @token : String,
+      @host : String? = nil,
+      @port : Int32? = nil,
+    )
     end
 
     def name : String

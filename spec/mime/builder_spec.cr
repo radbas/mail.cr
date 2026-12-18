@@ -78,7 +78,13 @@ describe MIME::Builder do
   end
 
   it "sends inline parts without HTML as attachments of a mixed message" do
-    message = MIME::Builder.build { |b| b.text("t").inline("a.png", Bytes[1], content_id: "a") }
+    message = MIME::Builder.build do |b|
+      b.text("t").inline(
+        "a.png",
+        Bytes[1],
+        content_id: "a",
+      )
+    end
     message.parts.map(&.content_type).should eq(%w[text/plain image/png])
   end
 

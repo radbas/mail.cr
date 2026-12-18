@@ -29,11 +29,24 @@ if ENV["MAIL_IT"]? == "1"
         b.attach "report.bin", Bytes.new(100_000) { |i| (i % 256).to_u8 }
       end
 
-      SMTP::Client.open(GM_HOST, GM_SMTP_PORT, tls: :none, helo_domain: "client.example.com") do |smtp|
-        smtp.send(msg.envelope_from.should_not(be_nil), msg.envelope_recipients, msg.to_s)
+      SMTP::Client.open(
+        GM_HOST,
+        GM_SMTP_PORT,
+        tls: :none,
+        helo_domain: "client.example.com",
+      ) do |smtp|
+        smtp.send(
+          msg.envelope_from.should_not(be_nil),
+          msg.envelope_recipients,
+          msg.to_s,
+        )
       end
 
-      IMAP::Client.open(GM_HOST, GM_IMAP_PORT, tls: :none) do |imap|
+      IMAP::Client.open(
+        GM_HOST,
+        GM_IMAP_PORT,
+        tls: :none,
+      ) do |imap|
         imap.login(recipient, "secret")
         imap.select("INBOX").exists.should_not(be_nil).should be > 0
         uids = [] of UInt32
@@ -50,7 +63,11 @@ if ENV["MAIL_IT"]? == "1"
         attachment.filename.should eq("report.bin")
 
         io = IO::Memory.new
-        imap.uid_fetch_section(uids.first, "", io)
+        imap.uid_fetch_section(
+          uids.first,
+          "",
+          io,
+        )
         parsed = MIME::Message.parse(io.to_slice)
         parsed.subject.should eq("Round trip #{token} – Grüße")
         parsed.text_body.should_not(be_nil).text.should eq("Hello John,\n.dot-stuffed line\n")
@@ -58,15 +75,28 @@ if ENV["MAIL_IT"]? == "1"
         parsed.attachments.first.decoded_body.size.should eq(100_000)
 
         partial = IO::Memory.new
-        imap.uid_fetch_section(uids.first, attachment.section, partial, partial: {0, 10})
+        imap.uid_fetch_section(
+          uids.first,
+          attachment.section,
+          partial,
+          partial: {0, 10},
+        )
         partial.size.should eq(10)
 
-        imap.uid_store(uids, [IMAP::Flags::SEEN], :add)
+        imap.uid_store(
+          uids,
+          [IMAP::Flags::SEEN],
+          :add,
+        )
         imap.uid_fetch(uids, ["FLAGS"]).first.flags.should_not(be_nil).should contain(IMAP::Flags::SEEN)
 
         appended = msg.to_s
         imap.create("Sent-#{token}")
-        imap.append("Sent-#{token}", appended, flags: [IMAP::Flags::SEEN])
+        imap.append(
+          "Sent-#{token}",
+          appended,
+          flags: [IMAP::Flags::SEEN],
+        )
         imap.status("Sent-#{token}", ["MESSAGES"]).exists.should eq(1)
       end
     end
@@ -81,13 +111,25 @@ if ENV["MAIL_IT"]? == "1"
           b.subject subject
           b.text "hi"
         end
-        SMTP::Client.open(GM_HOST, GM_SMTP_PORT, tls: :none) do |smtp|
-          smtp.send(msg.envelope_from.should_not(be_nil), msg.envelope_recipients, msg.to_s)
+        SMTP::Client.open(
+          GM_HOST,
+          GM_SMTP_PORT,
+          tls: :none,
+        ) do |smtp|
+          smtp.send(
+            msg.envelope_from.should_not(be_nil),
+            msg.envelope_recipients,
+            msg.to_s,
+          )
         end
       end
       send.call("first")
 
-      IMAP::Client.open(GM_HOST, GM_IMAP_PORT, tls: :none) do |imap|
+      IMAP::Client.open(
+        GM_HOST,
+        GM_IMAP_PORT,
+        tls: :none,
+      ) do |imap|
         imap.login(recipient, "secret")
         imap.select("INBOX")
         events = [] of IMAP::Event

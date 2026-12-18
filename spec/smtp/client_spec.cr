@@ -254,7 +254,11 @@ describe SMTP::Client do
         fake.expect "."
         fake.send "250 2.0.0 OK queued as 1234"
       end
-      result = smtp.send("john@example.com", ["jane@example.com", "joe@example.com"], data)
+      result = smtp.send(
+        "john@example.com",
+        ["jane@example.com", "joe@example.com"],
+        data,
+      )
       result.response.lines.should eq(["2.0.0 OK queued as 1234"])
       result.rejected.should be_empty
       server.finish
@@ -272,7 +276,11 @@ describe SMTP::Client do
         fake.expect "."
         fake.send "250 OK"
       end
-      smtp.send("john@example.com", ["jane@example.com"], "Hi".to_slice)
+      smtp.send(
+        "john@example.com",
+        ["jane@example.com"],
+        "Hi".to_slice,
+      )
       server.finish
     end
 
@@ -288,7 +296,11 @@ describe SMTP::Client do
         fake.expect "."
         fake.send "250 OK"
       end
-      smtp.send("", ["jane@example.com"], "Hi\r\n")
+      smtp.send(
+        "",
+        ["jane@example.com"],
+        "Hi\r\n",
+      )
       server.finish
     end
 
@@ -305,7 +317,12 @@ describe SMTP::Client do
         fake.send "250 OK"
       end
       io = IO::Memory.new("x" * 40_000)
-      smtp.send("john@example.com", Set{"jane@example.com"}, io, eight_bit: true)
+      smtp.send(
+        "john@example.com",
+        Set{"jane@example.com"},
+        io,
+        eight_bit: true,
+      )
       server.finish
     end
 
@@ -321,7 +338,11 @@ describe SMTP::Client do
         fake.expect "."
         fake.send "250 OK"
       end
-      smtp.send("john@example.com", ["jürgen@example.com"], "Hi")
+      smtp.send(
+        "john@example.com",
+        ["jürgen@example.com"],
+        "Hi",
+      )
       server.finish
     end
 
@@ -336,7 +357,11 @@ describe SMTP::Client do
         fake.read_bytes(25).should eq("a\r\n..\r\n..b\r\nc\r\nd\r\ne.\r\n.\r\n")
         fake.send "250 OK"
       end
-      smtp.send("john@example.com", ["jane@example.com"], "a\n.\r\n.b\rc\nd\r\ne.")
+      smtp.send(
+        "john@example.com",
+        ["jane@example.com"],
+        "a\n.\r\n.b\rc\nd\r\ne.",
+      )
       server.finish
     end
 
@@ -356,7 +381,11 @@ describe SMTP::Client do
         fake.send "250 OK"
       end
       error = expect_raises(SMTP::RecipientsError, /<nobody@example.com> 550 5.1.1 User unknown, <joe@example.com> 450/) do
-        smtp.send("john@example.com", ["jane@example.com", "nobody@example.com", "joe@example.com"], "Hi")
+        smtp.send(
+          "john@example.com",
+          ["jane@example.com", "nobody@example.com", "joe@example.com"],
+          "Hi",
+        )
       end
       error.rejected.keys.should eq(["nobody@example.com", "joe@example.com"])
       error.rejected["joe@example.com"].transient_failure?.should be_true
@@ -379,7 +408,12 @@ describe SMTP::Client do
         fake.expect "."
         fake.send "250 OK"
       end
-      result = smtp.send("john@example.com", ["jane@example.com", "nobody@example.com"], "Hi", partial: true)
+      result = smtp.send(
+        "john@example.com",
+        ["jane@example.com", "nobody@example.com"],
+        "Hi",
+        partial: true,
+      )
       result.response.code.should eq(250)
       result.rejected.keys.should eq(["nobody@example.com"])
       result.rejected["nobody@example.com"].code.should eq(550)
@@ -398,7 +432,12 @@ describe SMTP::Client do
         fake.send "250 OK"
       end
       error = expect_raises(SMTP::RecipientsError) do
-        smtp.send("john@example.com", ["nobody@example.com", "nobody@example.com"], "Hi", partial: true)
+        smtp.send(
+          "john@example.com",
+          ["nobody@example.com", "nobody@example.com"],
+          "Hi",
+          partial: true,
+        )
       end
       error.rejected.keys.should eq(["nobody@example.com"])
       server.finish
@@ -414,7 +453,12 @@ describe SMTP::Client do
         fake.send "250 OK"
       end
       error = expect_raises(SMTP::ResponseError, /421/) do
-        smtp.send("john@example.com", ["jane@example.com", "joe@example.com"], "Hi", partial: true)
+        smtp.send(
+          "john@example.com",
+          ["jane@example.com", "joe@example.com"],
+          "Hi",
+          partial: true,
+        )
       end
       error.should_not be_a(SMTP::RecipientsError)
       server.finish
@@ -427,7 +471,13 @@ describe SMTP::Client do
         fake.expect "RSET"
         fake.send "250 OK"
       end
-      error = expect_raises(SMTP::ResponseError) { smtp.send("john@example.com", ["jane@example.com"], "Hi") }
+      error = expect_raises(SMTP::ResponseError) do
+        smtp.send(
+          "john@example.com",
+          ["jane@example.com"],
+          "Hi",
+        )
+      end
       error.response.transient_failure?.should be_true
       server.finish
     end
@@ -446,7 +496,13 @@ describe SMTP::Client do
         fake.expect "RSET"
         fake.send "250 OK"
       end
-      expect_raises(SMTP::ResponseError, /Spam/) { smtp.send("john@example.com", ["jane@example.com"], "Hi") }
+      expect_raises(SMTP::ResponseError, /Spam/) do
+        smtp.send(
+          "john@example.com",
+          ["jane@example.com"],
+          "Hi",
+        )
+      end
       server.finish
     end
 
@@ -459,7 +515,13 @@ describe SMTP::Client do
         fake.expect "DATA"
         fake.send "354 Go ahead"
       end
-      expect_raises(Exception, "disk on fire") { smtp.send("john@example.com", ["jane@example.com"], FailingIO.new) }
+      expect_raises(Exception, "disk on fire") do
+        smtp.send(
+          "john@example.com",
+          ["jane@example.com"],
+          FailingIO.new,
+        )
+      end
       server.finish
       smtp.closed?.should be_true
     end
@@ -468,11 +530,41 @@ describe SMTP::Client do
       smtp, server = smtp_client do |fake|
         expect_raises(Exception, /closed the connection/) { fake.read_line }
       end
-      expect_raises(ArgumentError) { smtp.send("john@example.com>\r\nRSET", ["jane@example.com"], "Hi") }
-      expect_raises(ArgumentError) { smtp.send("john@example.com", ["jane@example.com\n"], "Hi") }
-      expect_raises(ArgumentError) { smtp.send("john@example.com", ["<jane@example.com>"], "Hi") }
-      expect_raises(ArgumentError) { smtp.send("john@example.com", [""], "Hi") }
-      expect_raises(ArgumentError) { smtp.send("john@example.com", [] of String, "Hi") }
+      expect_raises(ArgumentError) do
+        smtp.send(
+          "john@example.com>\r\nRSET",
+          ["jane@example.com"],
+          "Hi",
+        )
+      end
+      expect_raises(ArgumentError) do
+        smtp.send(
+          "john@example.com",
+          ["jane@example.com\n"],
+          "Hi",
+        )
+      end
+      expect_raises(ArgumentError) do
+        smtp.send(
+          "john@example.com",
+          ["<jane@example.com>"],
+          "Hi",
+        )
+      end
+      expect_raises(ArgumentError) do
+        smtp.send(
+          "john@example.com",
+          [""],
+          "Hi",
+        )
+      end
+      expect_raises(ArgumentError) do
+        smtp.send(
+          "john@example.com",
+          [] of String,
+          "Hi",
+        )
+      end
       smtp.close
       server.finish
     end
@@ -554,7 +646,12 @@ describe SMTP::Client do
         tcp_send socket, "221 Bye"
         socket.gets.should be_nil
       end
-      result = SMTP::Client.open("127.0.0.1", script.port, tls: Transport::TLS::None, helo_domain: "client.example.com") do |smtp|
+      result = SMTP::Client.open(
+        "127.0.0.1",
+        script.port,
+        tls: Transport::TLS::None,
+        helo_domain: "client.example.com",
+      ) do |smtp|
         smtp.noop
         smtp
       end
@@ -573,7 +670,12 @@ describe SMTP::Client do
         tcp_send socket, "221 Bye"
       end
       expect_raises(SMTP::ResponseError, /451/) do
-        SMTP::Client.open("127.0.0.1", script.port, tls: Transport::TLS::None, &.rset)
+        SMTP::Client.open(
+          "127.0.0.1",
+          script.port,
+          tls: Transport::TLS::None,
+          &.rset
+        )
       end
       script.finish
     end
@@ -586,7 +688,12 @@ describe SMTP::Client do
         tcp_expect socket, "NOOP"
       end
       expect_raises(ConnectionError) do
-        SMTP::Client.open("127.0.0.1", script.port, tls: Transport::TLS::None, &.noop)
+        SMTP::Client.open(
+          "127.0.0.1",
+          script.port,
+          tls: Transport::TLS::None,
+          &.noop
+        )
       end
       script.finish
     end
@@ -600,7 +707,11 @@ describe SMTP::Client do
         tcp_expect socket, "QUIT"
         tcp_send socket, "221 Bye"
       end
-      smtp = SMTP::Client.open("127.0.0.1", script.port, tls: Transport::TLS::None)
+      smtp = SMTP::Client.open(
+        "127.0.0.1",
+        script.port,
+        tls: Transport::TLS::None,
+      )
       smtp.max_size.should eq(1000)
       smtp.quit
       script.finish

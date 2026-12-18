@@ -9,15 +9,29 @@ module Radbas::Mail::MIME
     MONTHS = %w[jan feb mar apr may jun jul aug sep oct nov dec]
 
     # Obsolete RFC 5322 zone names, in hours from UTC.
-    ZONES = {"ut" => 0, "utc" => 0, "gmt" => 0, "z" => 0, "est" => -5, "edt" => -4,
-             "cst" => -6, "cdt" => -5, "mst" => -7, "mdt" => -6, "pst" => -8, "pdt" => -7}
+    ZONES = {
+      "ut"  => 0,
+      "utc" => 0,
+      "gmt" => 0,
+      "z"   => 0,
+      "est" => -5,
+      "edt" => -4,
+      "cst" => -6,
+      "cdt" => -5,
+      "mst" => -7,
+      "mdt" => -6,
+      "pst" => -8,
+      "pdt" => -7,
+    }
 
     # The decoded Subject, or `nil` if there is none.
     def subject : String?
       value = headers["Subject"]?
       return unless value
       problems = [] of String
-      EncodedWord.decode(value, problems).tap { warn(problems) }
+      subject = EncodedWord.decode(value, problems)
+      warn(problems)
+      subject
     end
 
     def from : Array(Address)
@@ -48,7 +62,9 @@ module Radbas::Mail::MIME
     def date : Time?
       value = headers["Date"]?
       return unless value
-      Message.parse_date(value) || (warn(["unparseable Date: #{value}"]); nil)
+      date = Message.parse_date(value)
+      warn(["unparseable Date: #{value}"]) unless date
+      date
     end
 
     # The Message-ID without angle brackets.
@@ -131,11 +147,23 @@ module Radbas::Mail::MIME
         elsif found = parse_month(token)
           month = found
         elsif number = token.to_i?
-          day.nil? ? (day = number) : (year ||= number)
+          if day.nil?
+            day = number
+          else
+            year ||= number
+          end
         end
       end
       return unless day && month && year
-      Time.local(full_year(year), month, day, hour, minute, second, location: Time::Location.fixed(offset))
+      Time.local(
+        full_year(year),
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        location: Time::Location.fixed(offset),
+      )
     rescue ArgumentError
       nil
     end

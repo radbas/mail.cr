@@ -4,20 +4,21 @@ require "../error"
 require "../log"
 require "../transport/connection"
 require "../sasl/mechanism"
+require "./response"
 require "./parser"
-require "./types"
 require "./encoder"
+require "./decode"
+require "./flags"
+require "./sequence_set"
+require "./mailbox"
+require "./mailbox_status"
+require "./fetch_result"
+require "./uidplus"
+require "./namespace"
+require "./event"
+require "./client/session"
 
 module Radbas::Mail::IMAP
-  # A tagged NO or BAD completion. The session stays usable.
-  class CommandError < Error
-    getter response : Tagged
-
-    def initialize(@response : Tagged)
-      super([@response.status, @response.code, @response.text].compact.join(' ').strip)
-    end
-  end
-
   # One IMAP session (RFC 3501/9051) with typed results and push events.
   #
   # ```
@@ -41,10 +42,16 @@ module Radbas::Mail::IMAP
   # `ProtocolError` that broke the stream).
   #
   # Message commands are UID-based; `#fetch` is the only sequence-number command.
+  #
+  # The protocol machinery (reader fiber, command transmission, IDLE loop) is in
+  # `client/session.cr`.
   class Client
     # Read timeout used by `.open`. The server may stay silent during IDLE for up to
     # `idle_interval`, so this must be longer than that.
     DEFAULT_READ_TIMEOUT = 31.minutes
+
+    # How long `#close` waits for the reader fiber to stop.
+    CLOSE_TIMEOUT = 5.seconds
 
     # IDLE is re-issued after this long (RFC 2177 recommends less than 29 minutes).
     property idle_interval : Time::Span = 25.minutes
@@ -54,17 +61,10 @@ module Radbas::Mail::IMAP
     # The server greeting (`* OK ...` or `* PREAUTH ...`).
     getter greeting : Untagged
 
-    private class Pending
-      getter tag : String
-      getter untagged = [] of Untagged
-      getter channel = Channel(Tagged | Continuation | Exception).new(8)
-
-      def initialize(@tag : String)
-      end
-    end
-
-    @mutex = Mutex.new(:reentrant)
-    @lock = Mutex.new
+    # Serializes public commands; reentrant so that commands can build on each other.
+    @command_mutex = Mutex.new(:reentrant)
+    # Guards the state shared with the reader fiber (`@pending`, `@closed`).
+    @state_lock = Mutex.new
     @pending : Pending?
     @tag = 0
     @capabilities : Array(String)?
@@ -72,7 +72,7 @@ module Radbas::Mail::IMAP
     @handlers = [] of Event ->
     @idle_handler : (Event ->)?
     @idling = false
-    @done = Channel(Nil).new(1)
+    @idle_done = Channel(Nil).new(1)
     @closed = false
     @closing = false
     @bye : String?
@@ -84,22 +84,48 @@ module Radbas::Mail::IMAP
     # implicit TLS and 143 otherwise.
     #
     # `read_timeout` must exceed `idle_interval` (see `DEFAULT_READ_TIMEOUT`).
-    def self.open(host : String, port : Int32? = nil, tls : Transport::TLS = Transport::TLS::Implicit,
-                  tls_context : OpenSSL::SSL::Context::Client? = nil,
-                  connect_timeout : Time::Span? = 30.seconds,
-                  read_timeout : Time::Span? = DEFAULT_READ_TIMEOUT) : self
+    def self.open(
+      host : String,
+      port : Int32? = nil,
+      tls : Transport::TLS = Transport::TLS::Implicit,
+      tls_context : OpenSSL::SSL::Context::Client? = nil,
+      connect_timeout : Time::Span? = 30.seconds,
+      read_timeout : Time::Span? = DEFAULT_READ_TIMEOUT,
+    ) : self
       port ||= tls.implicit? ? 993 : 143
-      connection = Transport::Connection.open(host, port, tls: tls, connect_timeout: connect_timeout,
-        read_timeout: read_timeout, tls_context: tls_context)
-      new(connection, starttls: tls.start_tls?, tls_context: tls_context)
+      connection = Transport::Connection.open(
+        host,
+        port,
+        tls: tls,
+        connect_timeout: connect_timeout,
+        read_timeout: read_timeout,
+        tls_context: tls_context,
+      )
+      new(
+        connection,
+        starttls: tls.start_tls?,
+        tls_context: tls_context,
+      )
     end
 
     # Like `.open`, yields the client and logs out and closes it afterwards.
-    def self.open(host : String, port : Int32? = nil, tls : Transport::TLS = Transport::TLS::Implicit,
-                  tls_context : OpenSSL::SSL::Context::Client? = nil,
-                  connect_timeout : Time::Span? = 30.seconds,
-                  read_timeout : Time::Span? = DEFAULT_READ_TIMEOUT, &)
-      client = open(host, port, tls, tls_context, connect_timeout, read_timeout)
+    def self.open(
+      host : String,
+      port : Int32? = nil,
+      tls : Transport::TLS = Transport::TLS::Implicit,
+      tls_context : OpenSSL::SSL::Context::Client? = nil,
+      connect_timeout : Time::Span? = 30.seconds,
+      read_timeout : Time::Span? = DEFAULT_READ_TIMEOUT,
+      &
+    )
+      client = open(
+        host,
+        port,
+        tls: tls,
+        tls_context: tls_context,
+        connect_timeout: connect_timeout,
+        read_timeout: read_timeout,
+      )
       begin
         yield client
       ensure
@@ -109,8 +135,11 @@ module Radbas::Mail::IMAP
 
     # Starts a session on an open connection: reads the greeting, optionally performs
     # STARTTLS, then starts the reader fiber.
-    def initialize(@connection : Transport::Connection, starttls : Bool = false,
-                   tls_context : OpenSSL::SSL::Context::Client? = nil)
+    def initialize(
+      @connection : Transport::Connection,
+      starttls : Bool = false,
+      tls_context : OpenSSL::SSL::Context::Client? = nil,
+    )
       @parser = Parser.new(@connection)
       @greeting = Untagged.new("OK")
       begin
@@ -129,12 +158,12 @@ module Radbas::Mail::IMAP
     end
 
     def closed? : Bool
-      @lock.synchronize { @closed }
+      @state_lock.synchronize { @closed }
     end
 
     # The server capabilities, uppercased. Cached; refreshed after authentication.
     def capabilities : Array(String)
-      @mutex.synchronize do
+      @command_mutex.synchronize do
         run(&.atom("CAPABILITY")) unless @capabilities
         @capabilities ||= [] of String
       end
@@ -157,7 +186,7 @@ module Radbas::Mail::IMAP
         encoder.atom("ENABLE")
         capabilities.each { |capability| encoder.atom(capability) }
       end
-      enabled = untagged.select(&.name.==("ENABLED")).flat_map(&.data.compact_map(&.as?(String)))
+      enabled = responses(untagged, "ENABLED").flat_map { |response| Decode.strings(response.data) }
       enabled.each { |capability| @enabled << capability.upcase }
       enabled
     end
@@ -184,8 +213,7 @@ module Radbas::Mail::IMAP
         end
       end
       result = {} of String => String?
-      untagged.each do |response|
-        next unless response.name == "ID"
+      responses(untagged, "ID").each do |response|
         Decode.list(response.data[0]?).each_slice(2) do |pair|
           Decode.str(pair[0]).try { |key| result[key] = Decode.str(pair[1]?) }
         end
@@ -196,7 +224,7 @@ module Radbas::Mail::IMAP
     # LOGIN. Credentials are redacted in the log. Raises `AuthenticationError` if the
     # server rejects them or advertises LOGINDISABLED.
     def login(username : String, password : String) : Nil
-      @mutex.synchronize do
+      @command_mutex.synchronize do
         raise AuthenticationError.new("Server disabled LOGIN (LOGINDISABLED)") if capable?("LOGINDISABLED")
         untagged, tagged = execute(sensitive: true) do |encoder|
           encoder.atom("LOGIN").astring(username).astring(password)
@@ -208,26 +236,25 @@ module Radbas::Mail::IMAP
     # AUTHENTICATE with a SASL mechanism. Uses SASL-IR when the server supports it.
     # Raises `AuthenticationError` on NO.
     def authenticate(mechanism : SASL::Mechanism) : Nil
-      @mutex.synchronize do
+      @command_mutex.synchronize do
         initial = mechanism.initial_response
         inline = !initial.nil? && capable?("SASL-IR")
+        # Without SASL-IR the initial response answers the first (empty) challenge.
+        unsent = inline ? nil : initial
         pending = begin_command(next_tag)
         begin
-          line = "#{pending.tag} AUTHENTICATE #{mechanism.name}"
-          if inline && initial
-            line += initial.empty? ? " =" : " #{Base64.strict_encode(initial)}"
-            initial = nil
-          end
-          @connection.write(line + "\r\n", sensitive: inline)
-          @connection.flush
+          command = authenticate_command(
+            pending.tag,
+            mechanism,
+            inline ? initial : nil,
+          )
+          send_line(command, sensitive: inline)
           tagged = loop do
             response = receive(pending)
             break response if response.is_a?(Tagged)
-            # Without SASL-IR the initial response answers the first (empty) challenge.
-            answer = initial || mechanism.respond(decode_challenge(response.text))
-            initial = nil
-            @connection.write(Base64.strict_encode(answer) + "\r\n", sensitive: true)
-            @connection.flush
+            answer = unsent || mechanism.respond(decode_challenge(response.text))
+            unsent = nil
+            send_line(Base64.strict_encode(answer), sensitive: true)
           end
           authenticated(pending.untagged, tagged)
         ensure
@@ -254,15 +281,14 @@ module Radbas::Mail::IMAP
       return if Fiber.current == @reader
       select
       when @reader_done.receive?
-      when timeout(5.seconds)
+      when timeout(CLOSE_TIMEOUT)
       end
     end
 
     # NAMESPACE (RFC 2342).
     def namespace : Namespaces
       untagged, _ = run(&.atom("NAMESPACE"))
-      response = untagged.find(&.name.==("NAMESPACE")) || raise ProtocolError.new("No NAMESPACE response")
-      Namespaces.from(response)
+      Namespaces.from(required_response(untagged, "NAMESPACE"))
     end
 
     # NOOP; lets the server report pending changes as events.
@@ -273,19 +299,37 @@ module Radbas::Mail::IMAP
     # LIST. Returns the mailboxes with their attributes, including SPECIAL-USE roles.
     def list(reference : String = "", pattern : String = "*") : Array(Mailbox)
       untagged, _ = run { |encoder| encoder.atom("LIST").mailbox(reference).mailbox(pattern) }
-      untagged.select(&.name.==("LIST")).map { |response| Mailbox.from(response, utf8?) }
+      responses(untagged, "LIST").map { |response| Mailbox.from(response, utf8?) }
     end
 
     # SELECT. `condstore` adds the CONDSTORE parameter; `qresync` the QRESYNC
     # parameter (QRESYNC is enabled first if needed). With QRESYNC the server reports
     # expunged and changed messages as `Event::Vanished` and `Event::FlagsChanged`.
-    def select(mailbox : String, condstore : Bool = false, qresync : QResync? = nil) : MailboxStatus
-      open_mailbox("SELECT", mailbox, condstore, qresync)
+    def select(
+      mailbox : String,
+      condstore : Bool = false,
+      qresync : QResync? = nil,
+    ) : MailboxStatus
+      open_mailbox(
+        "SELECT",
+        mailbox,
+        condstore,
+        qresync,
+      )
     end
 
     # EXAMINE: like `#select`, but read-only.
-    def examine(mailbox : String, condstore : Bool = false, qresync : QResync? = nil) : MailboxStatus
-      open_mailbox("EXAMINE", mailbox, condstore, qresync)
+    def examine(
+      mailbox : String,
+      condstore : Bool = false,
+      qresync : QResync? = nil,
+    ) : MailboxStatus
+      open_mailbox(
+        "EXAMINE",
+        mailbox,
+        condstore,
+        qresync,
+      )
     end
 
     # STATUS of a mailbox that need not be selected.
@@ -293,8 +337,7 @@ module Radbas::Mail::IMAP
       untagged, _ = run do |encoder|
         encoder.atom("STATUS").mailbox(mailbox).list { items.each { |item| encoder.atom(item) } }
       end
-      response = untagged.find(&.name.==("STATUS")) || raise ProtocolError.new("No STATUS response")
-      MailboxStatus.from_status(mailbox, response)
+      MailboxStatus.from_status(mailbox, required_response(untagged, "STATUS"))
     end
 
     def create(mailbox : String) : Nil
@@ -345,7 +388,9 @@ module Radbas::Mail::IMAP
           criteria.each { |item| encoder.arg(item) }
         end
       end
-      untagged.select(&.name.==("SEARCH")).flat_map(&.data.compact_map(&.as?(String).try(&.to_u32?)))
+      responses(untagged, "SEARCH").flat_map do |response|
+        Decode.strings(response.data).compact_map(&.to_u32?)
+      end
     end
 
     # UID FETCH. `set` is a `SequenceSet`, UID, range, array of UIDs or set string;
@@ -353,13 +398,28 @@ module Radbas::Mail::IMAP
     # `changed_since` adds the CONDSTORE CHANGEDSINCE modifier.
     # Responses for the same message are merged; unsolicited FETCH responses without
     # UID are left out (they still arrive as events).
-    def uid_fetch(set, items : String | Array(String), changed_since : UInt64? = nil) : Array(FetchResult)
-      fetch_command("UID FETCH", SequenceSet.new(set), items, changed_since).select(&.uid)
+    def uid_fetch(
+      set,
+      items : String | Array(String),
+      changed_since : UInt64? = nil,
+    ) : Array(FetchResult)
+      results = fetch_command(
+        "UID FETCH",
+        SequenceSet.new(set),
+        items,
+        changed_since,
+      )
+      results.select(&.uid)
     end
 
     # Sequence-number FETCH (the only command addressing messages by sequence number).
     def fetch(set, items : String | Array(String)) : Array(FetchResult)
-      fetch_command("FETCH", SequenceSet.new(set), items, nil)
+      fetch_command(
+        "FETCH",
+        SequenceSet.new(set),
+        items,
+        nil,
+      )
     end
 
     # Streams one section (`BODY.PEEK[section]`, or `BINARY.PEEK[section]` with
@@ -369,22 +429,21 @@ module Radbas::Mail::IMAP
     # Returns the bytes written, or `nil` if the server returned no such message.
     # An error writing to `to` closes the connection, because the literal cannot be
     # skipped.
-    def uid_fetch_section(uid : Int, section : String, to io : IO,
-                          partial : Tuple(Int, Int) | Range(Int32, Int32)? = nil, binary : Bool = false) : Int64?
+    def uid_fetch_section(
+      uid : Int,
+      section : String,
+      to io : IO,
+      partial : Tuple(Int, Int) | Range(Int32, Int32)? = nil,
+      binary : Bool = false,
+    ) : Int64?
       raise ArgumentError.new("Invalid section: #{section.inspect}") if section.includes?(']')
       name = binary ? "BINARY" : "BODY"
-      origin = case partial
-               in Tuple then "<#{partial[0]}.#{partial[1]}>"
-               in Range
-                 last = partial.excludes_end? ? partial.end : partial.end + 1
-                 "<#{partial.begin}.#{last - partial.begin}>"
-               in Nil then ""
-               end
+      item = "#{name}.PEEK[#{section}]#{partial_suffix(partial)}"
       sink = Parser::Sink.new("#{name}[#{section}]", io)
-      @mutex.synchronize do
+      @command_mutex.synchronize do
         @parser.sink = sink
         begin
-          run(&.atom("UID FETCH").number(uid).atom("#{name}.PEEK[#{section}]#{origin}"))
+          run(&.atom("UID FETCH").number(uid).atom(item))
         ensure
           @parser.sink = nil
         end
@@ -394,19 +453,20 @@ module Radbas::Mail::IMAP
 
     # UID STORE. `silent` uses `FLAGS.SILENT`; `unchanged_since` adds the CONDSTORE
     # UNCHANGEDSINCE modifier, and UIDs that failed it are returned in `modified`.
-    def uid_store(set, flags : Enumerable(String), mode : StoreMode = StoreMode::Add,
-                  unchanged_since : UInt64? = nil, silent : Bool = true) : StoreResult
+    def uid_store(
+      set,
+      flags : Enumerable(String),
+      mode : StoreMode = StoreMode::Add,
+      unchanged_since : UInt64? = nil,
+      silent : Bool = true,
+    ) : StoreResult
+      item = "#{mode.prefix}FLAGS#{silent ? ".SILENT" : ""}"
       untagged, tagged = run do |encoder|
         encoder.atom("UID STORE").sequence_set(SequenceSet.new(set))
         encoder.list { encoder.atom("UNCHANGEDSINCE").number(unchanged_since) } if unchanged_since
-        prefix = mode.add? ? "+" : mode.remove? ? "-" : ""
-        encoder.atom("#{prefix}FLAGS#{silent ? ".SILENT" : ""}").flags(flags)
+        encoder.atom(item).flags(flags)
       end
-      modified = [] of UInt32
-      if (code = tagged.code) && code.name == "MODIFIED"
-        modified = Decode.str(code.data[0]?).try { |text| SequenceSet.new(text).to_a } || modified
-      end
-      StoreResult.new(merge_fetch(untagged).select(&.uid), modified)
+      StoreResult.new(merge_fetch(untagged).select(&.uid), modified_uids(tagged))
     end
 
     # UID COPY. Returns the COPYUID mapping if the server supports UIDPLUS.
@@ -420,7 +480,7 @@ module Radbas::Mail::IMAP
     # plain EXPUNGE would also remove other deleted messages; without either extension
     # an `Error` is raised before anything is changed.
     def uid_move(set, mailbox : String) : CopyUID?
-      @mutex.synchronize do
+      @command_mutex.synchronize do
         set = SequenceSet.new(set)
         if capable?("MOVE")
           untagged, tagged = run(&.atom("UID MOVE").sequence_set(set).mailbox(mailbox))
@@ -448,20 +508,26 @@ module Radbas::Mail::IMAP
     # server's `+`; LITERAL+ (or LITERAL- for small messages) avoids the round trip.
     # `binary` sends a BINARY literal (`~{n}`), for messages with binary content.
     # Returns the APPENDUID if the server supports UIDPLUS.
-    def append(mailbox : String, message : String | Bytes | IO, flags : Enumerable(String)? = nil,
-               date : Time? = nil, size : Int? = nil, binary : Bool = false) : AppendUID?
-      @mutex.synchronize do
+    def append(
+      mailbox : String,
+      message : String | Bytes | IO,
+      flags : Enumerable(String)? = nil,
+      date : Time? = nil,
+      size : Int? = nil,
+      binary : Bool = false,
+    ) : AppendUID?
+      @command_mutex.synchronize do
         raise Error.new("Server does not support BINARY") if binary && !capable?("BINARY")
-        data, length = case message
-                       in String then {message.to_slice, message.bytesize.to_i64}
-                       in Bytes  then {message, message.size.to_i64}
-                       in IO     then {message, (size || io_size(message)).to_i64}
-                       end
+        data, length = literal_source(message, size)
         _, tagged = run do |encoder|
           encoder.atom("APPEND").mailbox(mailbox)
           encoder.flags(flags) if flags
           encoder.date_time(date) if date
-          encoder.literal(data, length, binary)
+          encoder.literal(
+            data,
+            length,
+            binary,
+          )
         end
         AppendUID.from(tagged.code)
       end
@@ -472,7 +538,7 @@ module Radbas::Mail::IMAP
     # `#on_event` callbacks and the block, both on the reader fiber. IDLE is re-issued
     # every `idle_interval`.
     def idle(&block : Event ->) : Nil
-      @mutex.synchronize do
+      @command_mutex.synchronize do
         @idle_handler = block
         @idling = true
         begin
@@ -481,10 +547,7 @@ module Radbas::Mail::IMAP
         ensure
           @idling = false
           @idle_handler = nil
-          select
-          when @done.receive
-          else
-          end
+          discard_idle_done
         end
       end
     end
@@ -498,7 +561,7 @@ module Radbas::Mail::IMAP
     def done : Nil
       return unless @idling
       select
-      when @done.send(nil)
+      when @idle_done.send(nil)
       else
       end
     end
@@ -515,107 +578,31 @@ module Radbas::Mail::IMAP
       untagged.map(&.as(Response)) << tagged
     end
 
-    private def setup(starttls : Bool, tls_context : OpenSSL::SSL::Context::Client?) : Nil
-      greeting = @parser.read
-      unless greeting.is_a?(Untagged) && greeting.name.in?("OK", "PREAUTH", "BYE")
-        raise ProtocolError.new("Invalid greeting")
-      end
-      raise ConnectionError.new("Server refused the connection: #{greeting.text}") if greeting.name == "BYE"
-      @greeting = greeting
-      update_capabilities(greeting)
-      return unless starttls
-      raise ConnectionError.new("Cannot use STARTTLS after PREAUTH") if greeting.name == "PREAUTH"
-      sync_command("CAPABILITY") unless @capabilities
-      unless @capabilities.try &.includes?("STARTTLS")
-        raise ConnectionError.new("Server does not support STARTTLS")
-      end
-      tagged = sync_command("STARTTLS")
-      raise CommandError.new(tagged) unless tagged.ok?
-      @capabilities = nil
-      @connection.starttls(tls_context || OpenSSL::SSL::Context::Client.new)
+    # The untagged responses named *name*.
+    private def responses(untagged : Array(Untagged), name : String) : Array(Untagged)
+      untagged.select(&.name.==(name))
     end
 
-    # A command sent before the reader fiber runs.
-    private def sync_command(name : String) : Tagged
-      tag = next_tag
-      @connection.write("#{tag} #{name}\r\n")
-      @connection.flush
-      loop do
-        response = @parser.read
-        raise ProtocolError.new("Unexpected continuation") if response.is_a?(Continuation)
-        update_capabilities(response)
-        next unless response.is_a?(Tagged)
-        raise ProtocolError.new("Unexpected tag #{response.tag}") unless response.tag == tag
-        return response
-      end
+    # The first untagged response named *name*; raises `ProtocolError` if there is none.
+    private def required_response(untagged : Array(Untagged), name : String) : Untagged
+      untagged.find(&.name.==(name)) || raise ProtocolError.new("No #{name} response")
     end
 
-    private def read_loop : Nil
-      loop { dispatch(@parser.read) }
-    rescue ex
-      shutdown(ex)
+    # `AUTHENTICATE name`, with the SASL-IR initial response if given (`=` when empty).
+    private def authenticate_command(
+      tag : String,
+      mechanism : SASL::Mechanism,
+      initial : String?,
+    ) : String
+      command = "#{tag} AUTHENTICATE #{mechanism.name}"
+      return command unless initial
+      "#{command} #{initial.empty? ? "=" : Base64.strict_encode(initial)}"
     end
 
-    private def dispatch(response : Response) : Nil
-      pending = @lock.synchronize { @pending }
-      case response
-      when Continuation
-        raise ProtocolError.new("Unexpected continuation: #{response.text}") unless pending
-        pending.channel.send(response)
-      when Tagged
-        unless pending && pending.tag == response.tag
-          raise ProtocolError.new("Unexpected tag #{response.tag}")
-        end
-        update_capabilities(response)
-        @lock.synchronize { @pending = nil if @pending.same?(pending) }
-        publish(Event.from(response))
-        pending.channel.send(response)
-      when Untagged
-        update_capabilities(response)
-        @bye = response.text if response.name == "BYE"
-        pending.try &.untagged.<<(response)
-        publish(Event.from(response))
-      end
-    end
-
-    private def publish(event : Event?) : Nil
-      return unless event
-      @handlers.each { |handler| notify(handler, event) }
-      @idle_handler.try { |handler| notify(handler, event) }
-    end
-
-    private def notify(handler : Event ->, event : Event) : Nil
-      handler.call(event)
-    rescue ex
-      Log.error(exception: ex) { "IMAP event callback failed" }
-    end
-
-    private def shutdown(error : Exception) : Nil
-      pending = @lock.synchronize do
-        @closed = true
-        @pending.tap { @pending = nil }
-      end
-      @connection.close
-      reported = if @closing
-                   nil
-                 elsif error.is_a?(ConnectionError) && (bye = @bye)
-                   ConnectionError.new("Server closed the connection: #{bye}", cause: error)
-                 else
-                   error
-                 end
-      publish(Event::Disconnected.new(reported))
-      pending.try &.channel.send(reported || ConnectionError.new("Connection closed"))
-      @reader_done.close
-    end
-
-    private def update_capabilities(response : Response) : Nil
-      data = case response
-             when Untagged
-               response.name == "CAPABILITY" ? response.data : response.code.try { |code| code.data if code.name == "CAPABILITY" }
-             when Tagged
-               response.code.try { |code| code.data if code.name == "CAPABILITY" }
-             end
-      @capabilities = data.compact_map(&.as?(String).try(&.upcase)) if data
+    private def decode_challenge(text : String) : String
+      Base64.decode_string(text)
+    rescue Base64::Error
+      text
     end
 
     # Checks a LOGIN/AUTHENTICATE result and refreshes the capabilities.
@@ -626,14 +613,13 @@ module Radbas::Mail::IMAP
       @capabilities = nil unless fresh
     end
 
-    private def decode_challenge(text : String) : String
-      Base64.decode_string(text)
-    rescue Base64::Error
-      text
-    end
-
-    private def open_mailbox(command : String, mailbox : String, condstore : Bool, qresync : QResync?) : MailboxStatus
-      @mutex.synchronize do
+    private def open_mailbox(
+      command : String,
+      mailbox : String,
+      condstore : Bool,
+      qresync : QResync?,
+    ) : MailboxStatus
+      @command_mutex.synchronize do
         enable("QRESYNC") if qresync && !@enabled.includes?("QRESYNC")
         untagged, tagged = run do |encoder|
           encoder.atom(command).mailbox(mailbox)
@@ -648,12 +634,20 @@ module Radbas::Mail::IMAP
             encoder.list(&.atom("CONDSTORE"))
           end
         end
-        MailboxStatus.from_select(mailbox, untagged, tagged)
+        MailboxStatus.from_select(
+          mailbox,
+          untagged,
+          tagged,
+        )
       end
     end
 
-    private def fetch_command(command : String, set : SequenceSet, items : String | Array(String),
-                              changed_since : UInt64?) : Array(FetchResult)
+    private def fetch_command(
+      command : String,
+      set : SequenceSet,
+      items : String | Array(String),
+      changed_since : UInt64?,
+    ) : Array(FetchResult)
       untagged, _ = run do |encoder|
         encoder.atom(command).sequence_set(set)
         if items.is_a?(String)
@@ -674,6 +668,33 @@ module Radbas::Mail::IMAP
         (merged[seq] ||= {} of String => Value).merge!(FetchResult.items(response))
       end
       merged.map { |seq, items| FetchResult.new(seq, items) }
+    end
+
+    # The `<offset.length>` suffix of a partial FETCH, or an empty string.
+    private def partial_suffix(partial : Tuple(Int, Int) | Range(Int32, Int32)?) : String
+      case partial
+      in Tuple then "<#{partial[0]}.#{partial[1]}>"
+      in Range
+        stop = partial.excludes_end? ? partial.end : partial.end + 1
+        "<#{partial.begin}.#{stop - partial.begin}>"
+      in Nil then ""
+      end
+    end
+
+    # The UIDs of a `[MODIFIED set]` code (CONDSTORE), or none.
+    private def modified_uids(tagged : Tagged) : Array(UInt32)
+      code = tagged.code
+      return [] of UInt32 unless code && code.name == "MODIFIED"
+      Decode.str(code.data[0]?).try { |set| SequenceSet.new(set).to_a } || [] of UInt32
+    end
+
+    # The APPEND message as literal data, with its size.
+    private def literal_source(message : String | Bytes | IO, size : Int?) : {Bytes | IO, Int64}
+      case message
+      in String then {message.to_slice, message.bytesize.to_i64}
+      in Bytes  then {message, message.size.to_i64}
+      in IO     then {message, (size || io_size(message)).to_i64}
+      end
     end
 
     private def io_size(io : IO) : Int64
@@ -697,138 +718,6 @@ module Radbas::Mail::IMAP
 
     private def utf8? : Bool
       @enabled.includes?("UTF8=ACCEPT") || @enabled.includes?("UTF8=ONLY")
-    end
-
-    private def next_tag : String
-      "a#{@tag += 1}"
-    end
-
-    # Runs a command and raises `CommandError` on NO/BAD.
-    private def run(sensitive : Bool = false, & : Encoder ->) : {Array(Untagged), Tagged}
-      untagged, tagged = execute(sensitive) { |encoder| yield encoder }
-      raise CommandError.new(tagged) unless tagged.ok?
-      {untagged, tagged}
-    end
-
-    # Sends a command built by the block and waits for its completion.
-    private def execute(sensitive : Bool = false, & : Encoder ->) : {Array(Untagged), Tagged}
-      @mutex.synchronize do
-        encoder = Encoder.new(utf8?)
-        yield encoder
-        parts = encoder.parts
-        literal_plus = literal_minus = false
-        if parts.any?(Encoder::Literal)
-          literal_plus = capable?("LITERAL+")
-          literal_minus = capable?("LITERAL-")
-        end
-        pending = begin_command(next_tag)
-        begin
-          tagged = transmit(pending, parts, sensitive, literal_plus, literal_minus) || wait_tagged(pending)
-          {pending.untagged, tagged}
-        ensure
-          end_command(pending)
-        end
-      end
-    end
-
-    # Writes the command. Returns the tagged response if the server rejected the
-    # command while the client waited to send a literal.
-    private def transmit(pending : Pending, parts : Array(String | Encoder::Literal), sensitive : Bool,
-                         literal_plus : Bool, literal_minus : Bool) : Tagged?
-      parts.each_with_index do |part, index|
-        case part
-        in String
-          text = index == 0 ? "#{pending.tag} #{part}" : part
-          text += "\r\n" if index == parts.size - 1
-          @connection.write(text, sensitive: sensitive)
-        in Encoder::Literal
-          prefix, sync = Encoder.literal_prefix(part, literal_plus, literal_minus)
-          @connection.write(prefix, sensitive: sensitive)
-          if sync
-            @connection.flush
-            response = receive(pending)
-            return response if response.is_a?(Tagged)
-          end
-          write_literal(part)
-        end
-      end
-      @connection.flush
-      nil
-    rescue ex : ArgumentError
-      @connection.close # the command is half-written
-      raise ex
-    end
-
-    private def write_literal(literal : Encoder::Literal) : Nil
-      case data = literal.data
-      in Bytes
-        @connection.write(data)
-      in IO
-        sized = IO::Sized.new(data, literal.size)
-        @connection.write(sized)
-        raise ArgumentError.new("IO ended before #{literal.size} bytes") if sized.read_remaining > 0
-      end
-    end
-
-    private def begin_command(tag : String) : Pending
-      pending = Pending.new(tag)
-      @lock.synchronize do
-        raise ConnectionError.new("Connection is closed") if @closed
-        @pending = pending
-      end
-      pending
-    end
-
-    private def end_command(pending : Pending) : Nil
-      @lock.synchronize { @pending = nil if @pending.same?(pending) }
-    end
-
-    private def receive(pending : Pending) : Tagged | Continuation
-      message = pending.channel.receive
-      raise message if message.is_a?(Exception)
-      message
-    end
-
-    private def wait_tagged(pending : Pending) : Tagged
-      loop do
-        response = receive(pending)
-        return response if response.is_a?(Tagged)
-      end
-    end
-
-    # One IDLE command. Returns true if it should be re-issued.
-    private def idle_once : Bool
-      pending = begin_command(next_tag)
-      begin
-        @connection.write("#{pending.tag} IDLE\r\n")
-        @connection.flush
-        response = receive(pending)
-        if response.is_a?(Tagged)
-          raise CommandError.new(response) unless response.ok?
-          return false
-        end
-        reissue = loop do
-          select
-          when @done.receive
-            break false
-          when message = pending.channel.receive
-            raise message if message.is_a?(Exception)
-            if message.is_a?(Tagged) # the server ended IDLE
-              raise CommandError.new(message) unless message.ok?
-              return false
-            end
-          when timeout(@idle_interval)
-            break true
-          end
-        end
-        @connection.write("DONE\r\n")
-        @connection.flush
-        tagged = wait_tagged(pending)
-        raise CommandError.new(tagged) unless tagged.ok?
-        reissue
-      ensure
-        end_command(pending)
-      end
     end
   end
 end

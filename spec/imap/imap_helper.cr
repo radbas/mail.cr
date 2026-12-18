@@ -11,3 +11,8 @@ def parse_response(data : String) : IMAP::Response
   b.flush
   IMAP::Parser.new(Transport::Connection.new(a)).read
 end
+
+# Parses a parenthesized value, for example a BODYSTRUCTURE.
+def parse_value(text : String) : IMAP::Value
+  parse_response("* X #{text}\r\n").as(IMAP::Untagged).data[0]
+end

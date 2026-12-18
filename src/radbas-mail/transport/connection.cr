@@ -31,11 +31,19 @@ module Radbas::Mail::Transport
 
     # Opens a TCP connection. With `TLS::Implicit` the TLS handshake happens immediately;
     # `TLS::StartTLS` opens a plain connection that the caller upgrades with `#starttls`.
-    def self.open(host : String, port : Int32, tls : TLS = TLS::None,
-                  connect_timeout : Time::Span? = 30.seconds,
-                  read_timeout : Time::Span? = 5.minutes,
-                  tls_context : OpenSSL::SSL::Context::Client? = nil) : self
-      tcp = TCPSocket.new(host, port, connect_timeout: connect_timeout)
+    def self.open(
+      host : String,
+      port : Int32,
+      tls : TLS = TLS::None,
+      connect_timeout : Time::Span? = 30.seconds,
+      read_timeout : Time::Span? = 5.minutes,
+      tls_context : OpenSSL::SSL::Context::Client? = nil,
+    ) : self
+      tcp = TCPSocket.new(
+        host,
+        port,
+        connect_timeout: connect_timeout,
+      )
       tcp.read_timeout = read_timeout
       tcp.sync = false
       conn = new(tcp, host)
@@ -82,7 +90,13 @@ module Radbas::Mail::Transport
 
     # Copies exactly `count` bytes to `to`, without buffering them in memory.
     def copy_bytes(count : Int, to : IO) : Nil
-      copied = io_op { IO.copy(@io, to, count) }
+      copied = io_op do
+        IO.copy(
+          @io,
+          to,
+          count,
+        )
+      end
       raise eof_error if copied < count
       Log.debug { "S: <#{count} bytes>" }
     end
@@ -114,7 +128,12 @@ module Radbas::Mail::Transport
     def starttls(context : OpenSSL::SSL::Context::Client = OpenSSL::SSL::Context::Client.new) : Nil
       raise ConnectionError.new("Connection is already using TLS") if @tls
       io_op do
-        @io = OpenSSL::SSL::Socket::Client.new(@io, context: context, sync_close: true, hostname: @host)
+        @io = OpenSSL::SSL::Socket::Client.new(
+          @io,
+          context: context,
+          sync_close: true,
+          hostname: @host,
+        )
       end
       @tls = true
       Log.debug { "TLS established" }

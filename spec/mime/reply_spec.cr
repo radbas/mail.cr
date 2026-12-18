@@ -25,7 +25,11 @@ describe "MIME.reply" do
   end
 
   it "replies to all except me, without duplicates" do
-    reply = MIME.reply(ORIGINAL, all: true, me: [MIME::Address.new("john@example.com")]).build
+    reply = MIME.reply(
+      ORIGINAL,
+      all: true,
+      me: [MIME::Address.new("john@example.com")],
+    ).build
     reply.to.map(&.email).should eq(["jane@example.com"])
     reply.cc.map(&.email).should eq(["bob@example.com", "carol@example.com"])
     reply.bcc.should be_empty
@@ -60,7 +64,11 @@ describe "MIME.reply" do
   end
 
   it "yields the builder" do
-    reply = MIME.reply(ORIGINAL, all: true, &.text("ok"))
+    reply = MIME.reply(
+      ORIGINAL,
+      all: true,
+      &.text("ok")
+    )
     reply.text.should eq("ok")
   end
 end

@@ -1,88 +1,8 @@
 require "../error"
 require "../transport/connection"
+require "./response"
 
 module Radbas::Mail::IMAP
-  # A parsed protocol value: an atom or string (quoted or literal), `nil` for NIL,
-  # or a parenthesized list. Numbers are atoms and stay strings.
-  alias Value = String? | Array(Value)
-
-  # Completion status of a tagged or untagged status response.
-  enum Status
-    OK
-    NO
-    BAD
-    PREAUTH
-    BYE
-  end
-
-  # A response code such as `[UIDNEXT 4392]`. `name` is uppercased; `data` holds the
-  # parsed arguments of known codes, or the raw text of unknown codes as one string.
-  struct ResponseCode
-    getter name : String
-    getter data : Array(Value)
-
-    def initialize(@name : String, @data : Array(Value) = [] of Value)
-    end
-
-    # The first argument as a number, for codes like UIDNEXT or HIGHESTMODSEQ.
-    def number : UInt64?
-      @data.first?.as?(String).try &.to_u64?
-    end
-
-    def to_s(io : IO) : Nil
-      io << '[' << @name
-      @data.each { |value| io << ' ' << value.inspect }
-      io << ']'
-    end
-  end
-
-  # Any server response.
-  abstract struct Response
-  end
-
-  # A tagged completion: `a1 OK [READ-WRITE] SELECT completed`.
-  struct Tagged < Response
-    getter tag : String
-    getter status : Status
-    getter code : ResponseCode?
-    getter text : String
-
-    def initialize(@tag : String, @status : Status, @code : ResponseCode?, @text : String)
-    end
-
-    def ok? : Bool
-      @status.ok?
-    end
-  end
-
-  # An untagged response: `* 23 EXISTS`, `* 5 FETCH (...)`, `* OK [UIDNEXT 5] ...`,
-  # `* CAPABILITY ...`, `* LIST (...) "/" INBOX` and so on.
-  struct Untagged < Response
-    # The uppercased response name, for example `EXISTS`, `FETCH`, `OK` or `LIST`.
-    getter name : String
-    # The leading number of `* 23 EXISTS` and `* 5 FETCH`.
-    getter number : UInt32?
-    # The values after the name (empty for status responses).
-    getter data : Array(Value)
-    # The response code of OK/NO/BAD/PREAUTH/BYE.
-    getter code : ResponseCode?
-    # The human-readable text of OK/NO/BAD/PREAUTH/BYE.
-    getter text : String
-
-    def initialize(@name : String, @number : UInt32? = nil, @data : Array(Value) = [] of Value,
-                   @code : ResponseCode? = nil, @text : String = "")
-    end
-  end
-
-  # A command continuation request: `+ Ready for literal data`. For AUTHENTICATE,
-  # `text` is the Base64-encoded challenge.
-  struct Continuation < Response
-    getter text : String
-
-    def initialize(@text : String)
-    end
-  end
-
   # Reads `Response`s from a connection. It is strict: a protocol violation raises
   # `ProtocolError`.
   class Parser
@@ -111,10 +31,15 @@ module Radbas::Mail::IMAP
     end
 
     # Codes whose arguments are parsed as values; all other codes keep their raw text.
-    STRUCTURED_CODES = %w[APPENDUID BADCHARSET CAPABILITY COPYUID HIGHESTMODSEQ MODIFIED
-      PERMANENTFLAGS UIDNEXT UIDVALIDITY UNSEEN]
+    STRUCTURED_CODES = %w[
+      APPENDUID BADCHARSET CAPABILITY COPYUID HIGHESTMODSEQ MODIFIED PERMANENTFLAGS
+      UIDNEXT UIDVALIDITY UNSEEN
+    ]
 
     STATUS_NAMES = %w[OK NO BAD PREAUTH BYE]
+
+    # Bytes of the offending line quoted in error messages.
+    private ERROR_EXCERPT = 200
 
     # When set, FETCH items whose name matches `sink.key` are written to `sink.io`.
     property sink : Sink?
@@ -155,96 +80,132 @@ module Radbas::Mail::IMAP
       status = atom.upcase
       raise error("Invalid status #{status}") unless status.in?("OK", "NO", "BAD")
       code, text = resp_text
-      Tagged.new(tag, Status.parse(status), code, text)
+      Tagged.new(
+        tag,
+        Status.parse(status),
+        code,
+        text,
+      )
     end
 
     private def untagged : Untagged
-      if peek.try &.ascii_number?
-        number = atom.to_u32? || raise error("Invalid number")
-        expect ' '
-        name = atom.upcase
-        if name == "FETCH"
-          expect ' '
-          data = [fetch_items] of Value
-          skip_spaces
-          raise error("Unexpected data after FETCH") unless eol?
-          return Untagged.new(name, number, data)
-        end
-        Untagged.new(name, number, values)
-      else
-        name = atom.upcase
-        if name.in?(STATUS_NAMES)
-          code, text = resp_text
-          Untagged.new(name, nil, [] of Value, code, text)
-        else
-          Untagged.new(name, nil, values)
-        end
-      end
+      return numbered_untagged if peek.try &.ascii_number?
+      name = atom.upcase
+      return Untagged.new(name, data: values) unless name.in?(STATUS_NAMES)
+      code, text = resp_text
+      Untagged.new(
+        name,
+        code: code,
+        text: text,
+      )
     end
 
+    # `* 23 EXISTS`, `* 5 FETCH (...)` and other responses led by a number.
+    private def numbered_untagged : Untagged
+      number = atom.to_u32? || raise error("Invalid number")
+      expect ' '
+      name = atom.upcase
+      if name == "FETCH"
+        expect ' '
+        data = [fetch_items] of Value
+        skip_spaces
+        raise error("Unexpected data after FETCH") unless eol?
+      else
+        data = values
+      end
+      Untagged.new(
+        name,
+        number,
+        data,
+      )
+    end
+
+    # The optional `[code]` and the text after a status.
     private def resp_text : {ResponseCode?, String}
       return {nil, ""} if eol?
       expect ' '
-      code = nil
-      if peek == '['
-        @pos += 1
-        @in_code = true
-        name = atom.upcase
-        data = [] of Value
-        if peek == ' '
-          @pos += 1
-          if name.in?(STRUCTURED_CODES)
-            loop do
-              skip_spaces
-              break if peek == ']' || eol?
-              data << value
-            end
-          else
-            start = @pos
-            while !eol? && peek != ']'
-              @pos += 1
-            end
-            data << String.new(@line[start, @pos - start])
-          end
-        end
-        @in_code = false
-        expect ']'
-        @pos += 1 if peek == ' '
-        code = ResponseCode.new(name, data)
-      end
+      code = response_code if peek == '['
       {code, rest}
     end
 
-    # Values until the end of the response.
-    private def values : Array(Value)
+    private def response_code : ResponseCode
+      expect '['
+      @in_code = true
+      name = atom.upcase
+      data = [] of Value
+      if peek == ' '
+        @pos += 1
+        data = name.in?(STRUCTURED_CODES) ? values(stop: ']') : [raw_code_text] of Value
+      end
+      @in_code = false
+      expect ']'
+      @pos += 1 if peek == ' '
+      ResponseCode.new(name, data)
+    end
+
+    # The text of an unstructured response code, up to `]`.
+    private def raw_code_text : String
+      start = @pos
+      until eol? || peek == ']'
+        @pos += 1
+      end
+      String.new(@line[start, @pos - start])
+    end
+
+    # Values up to the end of the response, or up to *stop*.
+    private def values(stop : Char? = nil) : Array(Value)
       result = [] of Value
       loop do
         skip_spaces
-        break if eol?
+        break if eol? || peek == stop
         result << value
       end
       result
     end
 
+    private def value : Value
+      case peek
+      when '('      then list
+      when '"'      then quoted
+      when '{', '~' then literal || atom
+      when ')'      then raise error("Unexpected ')'")
+      else               nil_or_atom
+      end
+    end
+
+    private def list : Array(Value)
+      items = [] of Value
+      each_list_element("list") { items << value }
+      items
+    end
+
     # The parenthesized FETCH item list. Names are uppercased; the item matching the
     # sink (if any) is streamed instead of buffered.
     private def fetch_items : Array(Value)
-      expect '('
       items = [] of Value
-      loop do
-        skip_spaces
-        raise error("Unterminated FETCH list") if eol?
-        if peek == ')'
-          @pos += 1
-          break
-        end
+      each_list_element("FETCH list") do
         key = atom.upcase
         skip_spaces
-        items << key
-        sink = @sink
-        items << (sink && Parser.base_key(key) == sink.key ? sink_value(sink) : value)
+        items << key << fetch_item_value(key)
       end
       items
+    end
+
+    # Reads a parenthesized list, yielding once per element.
+    private def each_list_element(description : String, &) : Nil
+      expect '('
+      loop do
+        skip_spaces
+        raise error("Unterminated #{description}") if eol?
+        break expect(')') if peek == ')'
+        yield
+      end
+    end
+
+    private def fetch_item_value(key : String) : Value
+      sink = @sink
+      return value unless sink && Parser.base_key(key) == sink.key
+      sink_value(sink)
     end
 
     private def sink_value(sink : Sink) : Value
@@ -253,53 +214,26 @@ module Radbas::Mail::IMAP
         @connection.copy_bytes(size, sink.io)
         sink.add(size)
         next_line
-        ""
-      else
-        data = value
-        raise error("Unexpected list for #{sink.key}") if data.is_a?(Array)
-        if data
-          sink.io.write(data.to_slice)
-          sink.add(data.bytesize)
-        end
-        data.try { "" }
+        return ""
       end
+      data = value
+      raise error("Unexpected list for #{sink.key}") if data.is_a?(Array)
+      return unless data
+      sink.io.write(data.to_slice)
+      sink.add(data.bytesize)
+      ""
     end
 
-    private def value : Value
-      case peek
-      when '('
-        @pos += 1
-        list = [] of Value
-        loop do
-          skip_spaces
-          raise error("Unterminated list") if eol?
-          if peek == ')'
-            @pos += 1
-            break
-          end
-          list << value
-        end
-        list
-      when '"'
-        quoted
-      when '{', '~'
-        if size = literal_size
-          data = String.new(@connection.read_bytes(size))
-          next_line
-          data
-        else
-          atom
-        end
-      when ')'
-        raise error("Unexpected ')'")
-      else
-        text = atom
-        text.compare("NIL", case_insensitive: true) == 0 ? nil : text
-      end
+    # A literal string, or `nil` if the current token is not a literal.
+    private def literal : String?
+      return unless size = literal_size
+      data = String.new(@connection.read_bytes(size))
+      next_line
+      data
     end
 
     # Parses a literal header (`{n}` or `~{n}`) at the end of the line and returns its
-    # size, or nil if the current token is not a literal.
+    # size, or `nil` if the current token is not a literal.
     private def literal_size : Int32?
       start = @pos
       @pos += 1 if peek == '~'
@@ -340,6 +274,11 @@ module Radbas::Mail::IMAP
       String.new(buffer.to_slice)
     end
 
+    private def nil_or_atom : String?
+      text = atom
+      text.compare("NIL", case_insensitive: true) == 0 ? nil : text
+    end
+
     # An atom. A `[...]` part (section spec, `[Gmail]`) may contain any character
     # except `]`; inside a response code `]` ends the atom.
     private def atom : String
@@ -350,7 +289,7 @@ module Radbas::Mail::IMAP
           close = @line.index(']'.ord.to_u8, @pos)
           raise error("Unterminated '['") unless close
           @pos = close + 1
-        elsif byte <= 0x20 || byte == 0x7f || byte.chr.in?('(', ')', '"', '{') || (@in_code && byte == ']'.ord)
+        elsif atom_end?(byte)
           break
         else
           @pos += 1
@@ -358,6 +297,12 @@ module Radbas::Mail::IMAP
       end
       raise error("Unexpected character") if @pos == start
       String.new(@line[start, @pos - start])
+    end
+
+    private def atom_end?(byte : UInt8) : Bool
+      return true if byte <= 0x20 || byte == 0x7f
+      return true if byte.unsafe_chr.in?('(', ')', '"', '{')
+      @in_code && byte == ']'.ord
     end
 
     private def next_line : Nil
@@ -391,7 +336,7 @@ module Radbas::Mail::IMAP
     end
 
     private def error(message : String) : ProtocolError
-      excerpt = String.new(@line[0, Math.min(@line.size, 200)])
+      excerpt = String.new(@line[0, Math.min(@line.size, ERROR_EXCERPT)])
       ProtocolError.new("#{message} at byte #{@pos} of #{excerpt.inspect}")
     end
   end

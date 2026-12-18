@@ -53,7 +53,15 @@ describe IMAP::Client do
   describe "session" do
     it "type checks the network constructors" do
       typeof(IMAP::Client.open("imap.example.com", tls: :start_tls)).should eq(IMAP::Client)
-      typeof(IMAP::Client.open("imap.example.com", 993, read_timeout: nil, &.capabilities)).should eq(Array(String))
+      capabilities = typeof(
+        IMAP::Client.open(
+          "imap.example.com",
+          993,
+          read_timeout: nil,
+          &.capabilities
+        )
+      )
+      capabilities.should eq(Array(String))
     end
 
     it "uses the capabilities of the greeting" do
@@ -304,7 +312,11 @@ describe IMAP::Client do
         fake.send "a2 OK [READ-ONLY] Examine completed"
       end
       client.on_event { |event| events << event }
-      qresync = IMAP::QResync.new(67890007, 20050715194045000, IMAP::SequenceSet.new("41:211,214"))
+      qresync = IMAP::QResync.new(
+        67890007,
+        20050715194045000,
+        IMAP::SequenceSet.new("41:211,214"),
+      )
       status = client.examine("Archive", qresync: qresync)
       status.read_only?.should be_true
       status.exists.should eq(314)
@@ -382,7 +394,11 @@ describe IMAP::Client do
         fake.send "a2 OK done"
       end
       items = ["UID", "FLAGS", "RFC822.SIZE", "BODY.PEEK[HEADER.FIELDS (SUBJECT)]"]
-      results = client.uid_fetch(IMAP::SequenceSet.all, items, changed_since: 12345_u64)
+      results = client.uid_fetch(
+        IMAP::SequenceSet.all,
+        items,
+        changed_since: 12345_u64,
+      )
       results.map(&.uid).should eq([41, 42])
       results[0].flags.should eq(["\\Seen"])
       results[0].size.should eq(900)
@@ -409,14 +425,37 @@ describe IMAP::Client do
         fake.send "a4 OK done"
       end
       io = IO::Memory.new
-      client.uid_fetch_section(42, "1.2", io, partial: {1024, 11}).should eq(11)
+      written = client.uid_fetch_section(
+        42,
+        "1.2",
+        io,
+        partial: {1024, 11},
+      )
+      written.should eq(11)
       io.to_s.should eq("hello world")
       io = IO::Memory.new
-      client.uid_fetch_section(42, "2", io, binary: true).should eq(4)
+      written = client.uid_fetch_section(
+        42,
+        "2",
+        io,
+        binary: true,
+      )
+      written.should eq(4)
       io.to_slice.should eq(Bytes[0, 1, 2, 3])
-      client.uid_fetch_section(99, "", IO::Memory.new, partial: 0...10).should be_nil
+      written = client.uid_fetch_section(
+        99,
+        "",
+        IO::Memory.new,
+        partial: 0...10,
+      )
+      written.should be_nil
       io = IO::Memory.new
-      client.uid_fetch_section(42, "TEXT", io).should eq(5)
+      written = client.uid_fetch_section(
+        42,
+        "TEXT",
+        io,
+      )
+      written.should eq(5)
       io.to_s.should eq("short")
       finish(server, client)
     end
@@ -432,12 +471,26 @@ describe IMAP::Client do
         fake.expect "a3 UID STORE 3 -FLAGS.SILENT (\\Flagged)"
         fake.send "a3 OK done"
       end
-      result = client.uid_store([7, 9], [IMAP::Flags::SEEN], unchanged_since: 320162338_u64)
+      result = client.uid_store(
+        [7, 9],
+        [IMAP::Flags::SEEN],
+        unchanged_since: 320162338_u64,
+      )
       result.modified.should eq([9])
       result.fetched.map(&.modseq).should eq([320162342])
-      result = client.uid_store(3, ["$Important"], IMAP::StoreMode::Replace, silent: false)
+      result = client.uid_store(
+        3,
+        ["$Important"],
+        IMAP::StoreMode::Replace,
+        silent: false,
+      )
       result.fetched.first.flags.should eq(["$Important"])
-      client.uid_store(3, [IMAP::Flags::FLAGGED], :remove).modified.should be_empty
+      stored = client.uid_store(
+        3,
+        [IMAP::Flags::FLAGGED],
+        :remove,
+      )
+      stored.modified.should be_empty
       finish(server, client)
     end
 
@@ -450,8 +503,18 @@ describe IMAP::Client do
         fake.send "* 2 EXPUNGE"
         fake.send "a2 OK Move completed."
       end
-      client.uid_copy(1..3, "Archive").should eq(IMAP::CopyUID.new(7, [1_u32, 2_u32, 3_u32], [100_u32, 101_u32, 102_u32]))
-      client.uid_move(5, "Trash").should eq(IMAP::CopyUID.new(7, [5_u32], [200_u32]))
+      copied = IMAP::CopyUID.new(
+        7,
+        [1_u32, 2_u32, 3_u32],
+        [100_u32, 101_u32, 102_u32],
+      )
+      client.uid_copy(1..3, "Archive").should eq(copied)
+      moved = IMAP::CopyUID.new(
+        7,
+        [5_u32],
+        [200_u32],
+      )
+      client.uid_move(5, "Trash").should eq(moved)
       finish(server, client)
     end
 
@@ -489,7 +552,12 @@ describe IMAP::Client do
         fake.expect "a3 NOOP"
         fake.send "a3 OK done"
       end
-      uid = client.append("Sent", message, [IMAP::Flags::SEEN], Time.utc(2026, 12, 18, 10, 0, 0))
+      uid = client.append(
+        "Sent",
+        message,
+        [IMAP::Flags::SEEN],
+        Time.utc(2026, 12, 18, 10, 0, 0),
+      )
       uid.should eq(IMAP::AppendUID.new(38505, 3955))
       error = expect_raises(IMAP::CommandError, /TOOBIG/) { client.append("Sent", "12345") }
       error.response.status.should eq(IMAP::Status::NO)
@@ -510,7 +578,11 @@ describe IMAP::Client do
       end
       client.append("inbox", IO::Memory.new("hello")).should be_nil
       io = IO::Memory.new("abcdef")
-      client.append("INBOX", io.as(IO), size: 3)
+      client.append(
+        "INBOX",
+        io.as(IO),
+        size: 3,
+      )
       finish(server, client)
     end
 
@@ -522,11 +594,21 @@ describe IMAP::Client do
         fake.expect ""
         fake.send "a1 OK done"
       end
-      client.append("INBOX", Bytes[97, 0, 98], binary: true)
+      client.append(
+        "INBOX",
+        Bytes[97, 0, 98],
+        binary: true,
+      )
       finish(server, client)
 
       server, client = session { }
-      expect_raises(Error, /BINARY/) { client.append("INBOX", "x", binary: true) }
+      expect_raises(Error, /BINARY/) do
+        client.append(
+          "INBOX",
+          "x",
+          binary: true,
+        )
+      end
       finish(server, client)
     end
   end
@@ -621,7 +703,12 @@ describe IMAP::Client do
       client.noop
       events.map(&.class).should eq([IMAP::Event::Expunge, IMAP::Event::Exists, IMAP::Event::FlagsChanged, IMAP::Event::Alert])
       events[2].as(IMAP::Event::FlagsChanged).uid.should be_nil
-      responses = client.command("X-CUSTOM", "two words", [IMAP::Atom.new("\\Seen")], 5)
+      responses = client.command(
+        "X-CUSTOM",
+        "two words",
+        [IMAP::Atom.new("\\Seen")],
+        5,
+      )
       responses.size.should eq(3)
       responses[1].as(IMAP::Untagged).data.should eq(["done"])
       responses[2].as(IMAP::Tagged).ok?.should be_true

@@ -1,3 +1,4 @@
+require "./charset"
 require "./encoding"
 require "./encoded_word"
 require "./headers"
@@ -27,7 +28,11 @@ module Radbas::Mail::MIME
 
     @decoded : Bytes?
 
-    def initialize(@headers : Headers = Headers.new, @body : Bytes = Bytes.empty, @parts : Array(Part) = [] of Part)
+    def initialize(
+      @headers : Headers = Headers.new,
+      @body : Bytes = Bytes.empty,
+      @parts : Array(Part) = [] of Part,
+    )
     end
 
     def body=(body : Bytes) : Bytes
@@ -56,7 +61,7 @@ module Radbas::Mail::MIME
 
     # The parameters of the Content-Type header (names lowercased, values decoded).
     def content_type_params : Hash(String, String)
-      Headers.parse_parameters(headers["Content-Type"]? || "")[1]
+      header_parameters("Content-Type")[1]
     end
 
     # The declared charset; `us-ascii` for text parts without one, `nil` otherwise.
@@ -72,12 +77,12 @@ module Radbas::Mail::MIME
 
     # The lowercased Content-Disposition (`inline`, `attachment`), or `nil`.
     def disposition : String?
-      headers["Content-Disposition"]?.try { |value| Headers.parse_parameters(value)[0].downcase.presence }
+      header_parameters("Content-Disposition")[0].downcase.presence
     end
 
     # The file name from Content-Disposition `filename` or Content-Type `name`, decoded.
     def filename : String?
-      disposition_params = Headers.parse_parameters(headers["Content-Disposition"]? || "")[1]
+      disposition_params = header_parameters("Content-Disposition")[1]
       (disposition_params["filename"]? || content_type_params["name"]?).try(&.strip.presence)
     end
 
@@ -139,13 +144,17 @@ module Radbas::Mail::MIME
     # `format=flowed` text is unwrapped unless *flowed* is false (see `Flowed`).
     def text(flowed : Bool = true) : String
       warnings = [] of String
-      text = Charset.decode(decoded_body, charset, warnings).lchop('\u{FEFF}').gsub("\r\n", '\n')
+      text = Charset.decode(
+        decoded_body,
+        charset,
+        warnings,
+      )
       warn(warnings)
+      text = text.lchop('\u{FEFF}').gsub("\r\n", '\n')
+      return text unless flowed && content_type == "text/plain"
       params = content_type_params
-      if flowed && content_type == "text/plain" && params["format"]?.try(&.downcase) == "flowed"
-        text = Flowed.decode(text, delsp: params["delsp"]?.try(&.downcase) == "yes")
-      end
-      text
+      return text unless params["format"]?.try(&.downcase) == "flowed"
+      Flowed.decode(text, delsp: params["delsp"]?.try(&.downcase) == "yes")
     end
 
     # Serializes the part with CRLF line endings. Multiparts need a `boundary` parameter
@@ -199,7 +208,12 @@ module Radbas::Mail::MIME
     end
 
     private def content_type_value : String
-      Headers.parse_parameters(headers["Content-Type"]? || "")[0].downcase
+      header_parameters("Content-Type")[0].downcase
+    end
+
+    # The main value and parameters of a structured header; empty if it is missing.
+    private def header_parameters(name : String) : {String, Hash(String, String)}
+      Headers.parse_parameters(headers[name]? || "")
     end
   end
 end

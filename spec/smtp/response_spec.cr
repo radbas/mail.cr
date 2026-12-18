@@ -17,7 +17,11 @@ describe SMTP::Response do
   end
 
   it "reads a multi-line reply" do
-    response = read_reply("250-mail.example.com", "250-SIZE 100", "250 8BITMIME")
+    response = read_reply(
+      "250-mail.example.com",
+      "250-SIZE 100",
+      "250 8BITMIME",
+    )
     response.code.should eq(250)
     response.lines.should eq(["mail.example.com", "SIZE 100", "8BITMIME"])
     response.text.should eq("mail.example.com\nSIZE 100\n8BITMIME")

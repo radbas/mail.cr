@@ -44,14 +44,18 @@ describe IMAP::Encoder do
 
   it "builds literal prefixes" do
     literal = IMAP::Encoder::Literal.new(Bytes.new(5), 5)
-    IMAP::Encoder.literal_prefix(literal, false, false).should eq({"{5}\r\n", true})
-    IMAP::Encoder.literal_prefix(literal, true, false).should eq({"{5+}\r\n", false})
-    IMAP::Encoder.literal_prefix(literal, false, true).should eq({"{5+}\r\n", false})
+    IMAP::Encoder.literal_prefix(literal, :sync).should eq({"{5}\r\n", true})
+    IMAP::Encoder.literal_prefix(literal, :plus).should eq({"{5+}\r\n", false})
+    IMAP::Encoder.literal_prefix(literal, :minus).should eq({"{5+}\r\n", false})
     big = IMAP::Encoder::Literal.new(Bytes.new(5000), 5000)
-    IMAP::Encoder.literal_prefix(big, false, true).should eq({"{5000}\r\n", true})
-    binary = IMAP::Encoder::Literal.new(Bytes.new(5), 5, binary: true)
-    IMAP::Encoder.literal_prefix(binary, false, false).should eq({"~{5}\r\n", true})
-    IMAP::Encoder.literal_prefix(binary, true, false).should eq({"~{5+}\r\n", false})
+    IMAP::Encoder.literal_prefix(big, :minus).should eq({"{5000}\r\n", true})
+    binary = IMAP::Encoder::Literal.new(
+      Bytes.new(5),
+      5,
+      binary: true,
+    )
+    IMAP::Encoder.literal_prefix(binary, :sync).should eq({"~{5}\r\n", true})
+    IMAP::Encoder.literal_prefix(binary, :plus).should eq({"~{5+}\r\n", false})
   end
 
   it "rejects CR, LF and NUL in atoms" do
@@ -77,8 +81,16 @@ describe IMAP::Encoder do
   it "encodes dates" do
     time = Time.utc(2026, 12, 8, 10, 0, 0)
     text(&.date_time(time)).should eq(%("08-Dec-2026 10:00:00 +0000"))
-    text(&.date_time(Time.local(2026, 7, 1, 23, 5, 9, location: Time::Location.fixed(-7 * 3600))))
-      .should eq(%("01-Jul-2026 23:05:09 -0700"))
+    local = Time.local(
+      2026,
+      7,
+      1,
+      23,
+      5,
+      9,
+      location: Time::Location.fixed(-7 * 3600),
+    )
+    text(&.date_time(local)).should eq(%("01-Jul-2026 23:05:09 -0700"))
     text(&.date(time)).should eq("8-Dec-2026")
   end
 

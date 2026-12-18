@@ -11,7 +11,12 @@ describe SASL::Plain do
   end
 
   it "includes an authorization identity" do
-    SASL::Plain.new("Kurt", "xipj3plmq", "Ursel").initial_response.should eq("Ursel\0Kurt\0xipj3plmq")
+    plain = SASL::Plain.new(
+      "Kurt",
+      "xipj3plmq",
+      "Ursel",
+    )
+    plain.initial_response.should eq("Ursel\0Kurt\0xipj3plmq")
   end
 end
 
@@ -37,10 +42,15 @@ end
 
 describe SASL::OAuthBearer do
   it "builds the RFC 7628 initial client response" do
-    m = SASL::OAuthBearer.new("user@example.com", "vF9dft4qmT", "server.example.com", 143)
+    m = SASL::OAuthBearer.new(
+      "user@example.com",
+      "vF9dft4qmT",
+      "server.example.com",
+      143,
+    )
     m.name.should eq("OAUTHBEARER")
-    m.initial_response.should eq(
-      "n,a=user@example.com,\x01host=server.example.com\x01port=143\x01auth=Bearer vF9dft4qmT\x01\x01")
+    expected = "n,a=user@example.com,\x01host=server.example.com\x01port=143\x01auth=Bearer vF9dft4qmT\x01\x01"
+    m.initial_response.should eq(expected)
   end
 
   it "escapes the authzid and omits host/port when absent" do

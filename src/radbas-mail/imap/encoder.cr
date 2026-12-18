@@ -1,4 +1,4 @@
-require "./types"
+require "./sequence_set"
 require "./utf7"
 
 module Radbas::Mail::IMAP
@@ -21,6 +21,22 @@ module Radbas::Mail::IMAP
     # Non-synchronizing literals up to this size are allowed with LITERAL- (RFC 7888).
     LITERAL_MINUS_MAX = 4096
 
+    # Characters that never appear in an atom.
+    private ATOM_SPECIALS = {'(', ')', '{', '%', '*', '"', '\\', ']'}
+
+    # Characters, besides controls, that are not allowed in a flag.
+    private FLAG_SPECIALS = {' ', '(', ')', '{', '"', ']'}
+
+    # How literals may be sent, from the server's capabilities (RFC 7888).
+    enum LiteralMode
+      # Every literal waits for the server's `+` continuation.
+      Sync
+      # LITERAL-: literals up to `LITERAL_MINUS_MAX` bytes do not wait.
+      Minus
+      # LITERAL+: no literal waits.
+      Plus
+    end
+
     @parts = [] of String | Literal
     @buffer = IO::Memory.new
     @separate = false
@@ -37,16 +53,20 @@ module Radbas::Mail::IMAP
 
     # Returns the literal prefix (including CRLF) and whether it is synchronizing,
     # i.e. the client must wait for a `+` continuation before sending the data.
-    def self.literal_prefix(literal : Literal, literal_plus : Bool, literal_minus : Bool) : {String, Bool}
-      sync = !(literal_plus || (literal_minus && literal.size <= LITERAL_MINUS_MAX))
-      {"#{literal.binary ? "~" : ""}{#{literal.size}#{sync ? "" : "+"}}\r\n", sync}
+    def self.literal_prefix(literal : Literal, mode : LiteralMode) : {String, Bool}
+      sync = case mode
+             in .sync?  then true
+             in .minus? then literal.size > LITERAL_MINUS_MAX
+             in .plus?  then false
+             end
+      binary_marker = literal.binary ? "~" : ""
+      plus_marker = sync ? "" : "+"
+      {"#{binary_marker}{#{literal.size}#{plus_marker}}\r\n", sync}
     end
 
     # Writes raw text. Raises `ArgumentError` on CR, LF, NUL or an empty string.
     def atom(text : String) : self
-      if text.empty? || text.each_byte.any?(&.in?(0_u8, 10_u8, 13_u8))
-        raise ArgumentError.new("Invalid atom: #{text.inspect}")
-      end
+      raise ArgumentError.new("Invalid atom: #{text.inspect}") if text.empty? || crlf_or_nul?(text)
       separate << text
       self
     end
@@ -81,10 +101,18 @@ module Radbas::Mail::IMAP
 
     # A literal (`{n}`), or a binary literal (`~{n}`, BINARY extension).
     # An IO must deliver exactly `size` bytes.
-    def literal(data : Bytes | IO, size : Int64, binary : Bool = false) : self
+    def literal(
+      data : Bytes | IO,
+      size : Int64,
+      binary : Bool = false,
+    ) : self
       separate
       @parts << String.new(@buffer.to_slice)
-      @parts << Literal.new(data, size, binary)
+      @parts << Literal.new(
+        data,
+        size,
+        binary,
+      )
       @buffer = IO::Memory.new
       self
     end
@@ -110,9 +138,7 @@ module Radbas::Mail::IMAP
     def flags(flags : Enumerable(String)) : self
       list do
         flags.each do |flag|
-          if flag.empty? || flag.each_char.any? { |char| char.ascii_control? || char.in?(' ', '(', ')', '{', '"', ']') }
-            raise ArgumentError.new("Invalid flag: #{flag.inspect}")
-          end
+          raise ArgumentError.new("Invalid flag: #{flag.inspect}") unless Encoder.flag?(flag)
           atom(flag)
         end
       end
@@ -171,15 +197,22 @@ module Radbas::Mail::IMAP
     # Whether the text can be sent as an atom.
     def self.atom?(text : String) : Bool
       return false if text.empty? || text.compare("NIL", case_insensitive: true) == 0
-      text.each_byte.all? do |byte|
-        0x20 < byte < 0x7f && !byte.unsafe_chr.in?('(', ')', '{', '%', '*', '"', '\\', ']')
-      end
+      text.each_byte.all? { |byte| 0x20 < byte < 0x7f && !ATOM_SPECIALS.includes?(byte.unsafe_chr) }
+    end
+
+    # Whether the text can be sent as a flag.
+    def self.flag?(text : String) : Bool
+      return false if text.empty?
+      text.each_char.none? { |char| char.ascii_control? || FLAG_SPECIALS.includes?(char) }
     end
 
     private def quotable?(text : String) : Bool
-      return false if text.bytesize > MAX_QUOTED
-      text.each_byte.none? { |byte| byte.in?(0_u8, 10_u8, 13_u8) || (byte >= 0x80 && !@utf8) } &&
-        (!@utf8 || text.valid_encoding?)
+      return false if text.bytesize > MAX_QUOTED || crlf_or_nul?(text)
+      @utf8 ? text.valid_encoding? : text.each_byte.all?(&.< 0x80)
+    end
+
+    private def crlf_or_nul?(text : String) : Bool
+      text.each_byte.any?(&.in?(0_u8, 10_u8, 13_u8))
     end
 
     private def separate : IO

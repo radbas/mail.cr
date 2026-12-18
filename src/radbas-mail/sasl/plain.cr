@@ -3,7 +3,11 @@ require "./mechanism"
 module Radbas::Mail::SASL
   # RFC 4616 PLAIN.
   class Plain < Mechanism
-    def initialize(@username : String, @password : String, @authzid : String = "")
+    def initialize(
+      @username : String,
+      @password : String,
+      @authzid : String = "",
+    )
     end
 
     def name : String

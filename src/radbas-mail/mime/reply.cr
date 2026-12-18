@@ -22,35 +22,44 @@ module Radbas::Mail::MIME
   #   `MAX_REFERENCES`, keeping the first ID).
   #
   # ```
-  # reply = MIME.reply(original, all: true, me: ["john@example.com"])
-  #   .from("John Doe <john@example.com>")
-  #   .text("Thanks!")
-  #   .build
+  # reply = MIME.reply(
+  #   original,
+  #   all: true,
+  #   me: ["john@example.com"],
+  # )
+  # reply.from("John Doe <john@example.com>").text("Thanks!").build
   # ```
-  def self.reply(message : Message, all : Bool = false, me : Enumerable = [] of String) : Builder
+  def self.reply(
+    message : Message,
+    all : Bool = false,
+    me : Enumerable = [] of String,
+  ) : Builder
     own = me.map { |item| (item.is_a?(Address) ? item.email : item.to_s).downcase }.to_set
-    primary = message.reply_to.empty? ? message.from : message.reply_to
-    to = without(primary, own)
-    to = without(message.to, own) if to.empty?
-    builder = Builder.new.to(to).subject(prefix(message.subject, REPLY_PREFIX, "Re: "))
+    to = reply_recipients(message, own)
+    subject = "Re: #{strip_prefixes(message.subject, REPLY_PREFIX)}".rstrip
+    builder = Builder.new.to(to).subject(subject)
     if all
       taken = to.map(&.email.downcase).to_set
       builder.cc(without(message.to + message.cc, own | taken))
     end
     if id = message.message_id
-      builder.in_reply_to(id)
-      references = message.references
-      references = message.in_reply_to.try { |parent| [parent] } || [] of String if references.empty?
-      references = (references + [id]).uniq
-      references = references[0, 1] + references[-(MAX_REFERENCES - 1)..] if references.size > MAX_REFERENCES
-      builder.references(references)
+      builder.in_reply_to(id).references(thread_references(message, id))
     end
     builder
   end
 
-  # Yields a `Builder` prepared by `reply(message, all, me)` and returns the built message.
-  def self.reply(message : Message, all : Bool = false, me : Enumerable = [] of String, & : Builder ->) : Message
-    builder = reply(message, all, me)
+  # Yields a `Builder` prepared by `.reply` and returns the built message.
+  def self.reply(
+    message : Message,
+    all : Bool = false,
+    me : Enumerable = [] of String,
+    & : Builder ->
+  ) : Message
+    builder = reply(
+      message,
+      all: all,
+      me: me,
+    )
     yield builder
     builder.build
   end
@@ -63,8 +72,12 @@ module Radbas::Mail::MIME
     subject = message.subject.try(&.presence) || "Forwarded message"
     filename = "#{subject.gsub(/[\/\\:*?"<>|\x00-\x1F]+/, "_").strip[0, 60]}.eml"
     Builder.new
-      .subject(prefix(message.subject, FORWARD_PREFIX, "Fwd: "))
-      .attach(filename, message.to_s, content_type: "message/rfc822")
+      .subject("Fwd: #{strip_prefixes(message.subject, FORWARD_PREFIX)}".rstrip)
+      .attach(
+        filename,
+        message.to_s,
+        content_type: "message/rfc822",
+      )
   end
 
   # Yields a `Builder` prepared by `forward(message)` and returns the built message.
@@ -74,8 +87,26 @@ module Radbas::Mail::MIME
     builder.build
   end
 
-  private def self.prefix(subject : String?, pattern : Regex, prefix : String) : String
-    (prefix + subject.to_s.sub(pattern, "").strip).rstrip
+  # Reply-To, else From; the original To when that leaves only addresses in *own*.
+  private def self.reply_recipients(message : Message, own : Set(String)) : Array(Address)
+    primary = message.reply_to.empty? ? message.from : message.reply_to
+    to = without(primary, own)
+    to.empty? ? without(message.to, own) : to
+  end
+
+  # The original References (or its In-Reply-To) plus its ID, trimmed to
+  # `MAX_REFERENCES` while keeping the first ID.
+  private def self.thread_references(message : Message, id : String) : Array(String)
+    references = message.references
+    references = [message.in_reply_to].compact if references.empty?
+    references = (references + [id]).uniq
+    return references if references.size <= MAX_REFERENCES
+    references[0, 1] + references[-(MAX_REFERENCES - 1)..]
+  end
+
+  # The subject without leading prefixes matched by *pattern*.
+  private def self.strip_prefixes(subject : String?, pattern : Regex) : String
+    subject.to_s.sub(pattern, "").strip
   end
 
   private def self.without(addresses : Array(Address), emails : Set(String)) : Array(Address)

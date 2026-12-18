@@ -1,4 +1,6 @@
+require "./charset"
 require "./encoded_word"
+require "./encoding"
 
 module Radbas::Mail::MIME
   # An ordered, case-insensitive, multi-valued list of header fields.
@@ -16,6 +18,15 @@ module Radbas::Mail::MIME
 
     # RFC 2045 tspecials plus space and controls: characters that force a quoted string.
     TSPECIALS = "()<>@,;:\\\"/[]?= \t"
+
+    # Longest parameter value (or RFC 2231 continuation) written on its own.
+    MAX_PARAMETER_LENGTH = 60
+
+    # Characters left unescaped in RFC 2231 values (attribute-char).
+    private ATTRIBUTE_CHARS = "!#$&+-.^_`|~"
+
+    # One `name*n*=value` piece of an RFC 2231 parameter.
+    private record Segment, index : Int32, encoded : Bool, value : String
 
     def initialize
       @fields = [] of {String, String}
@@ -124,9 +135,13 @@ module Radbas::Mail::MIME
         minimum = 1
       end
       lines << line
-      lines.join("\r\n") do |folded|
-        folded.size <= MAX_LINE_LENGTH ? folded : folded.scan(/.{1,#{MAX_LINE_LENGTH - 1}}/).join("\r\n ", &.[0])
-      end
+      lines.join("\r\n") { |folded| hard_wrap(folded) }
+    end
+
+    # Breaks a line that exceeds `MAX_LINE_LENGTH` even though it has no whitespace.
+    private def self.hard_wrap(line : String) : String
+      return line if line.size <= MAX_LINE_LENGTH
+      line.scan(/.{1,#{MAX_LINE_LENGTH - 1}}/).join("\r\n ", &.[0])
     end
 
     # The last whitespace within the line length, else the first one after it; never one
@@ -145,16 +160,23 @@ module Radbas::Mail::MIME
       items = split_unquoted(value, ';')
       main = items.shift.strip
       plain = {} of String => String
-      extended = {} of String => Array({Int32, Bool, String})
+      extended = {} of String => Array(Segment)
       items.each do |item|
         name, eq, raw = item.partition('=')
         name = name.strip.downcase
         next if name.empty? || eq.empty?
-        raw = unquote(raw.strip)
+        value = unquote(raw.strip)
         if match = name.match(/\A([^*]+)\*(\d+)?(\*)?\z/)
-          (extended[match[1]] ||= [] of {Int32, Bool, String}) << {match[2]?.try(&.to_i) || 0, match[2]?.nil? || !match[3]?.nil?, raw}
+          # `name*` is one encoded value; `name*n` a continuation, encoded if `name*n*`.
+          index = match[2]?
+          segment = Segment.new(
+            index: index.try(&.to_i) || 0,
+            encoded: index.nil? || !match[3]?.nil?,
+            value: value,
+          )
+          (extended[match[1]] ||= [] of Segment) << segment
         else
-          plain[name] ||= EncodedWord.decode(raw, warnings)
+          plain[name] ||= EncodedWord.decode(value, warnings)
         end
       end
       extended.each { |name, segments| plain[name] = join_rfc2231(segments, warnings) }
@@ -169,67 +191,106 @@ module Radbas::Mail::MIME
         io << main
         parameters.each do |name, value|
           io << ";"
-          format_parameter(io, name, value)
+          format_parameter(
+            io,
+            name,
+            value,
+          )
         end
       end
     end
 
-    private def self.format_parameter(io : IO, name : String, value : String) : Nil
-      if value.ascii_only? && value.size <= 60 && value.each_char.none?(&.ascii_control?)
-        io << ' ' << name << '='
-        if !value.empty? && value.each_char.none? { |char| TSPECIALS.includes?(char) }
-          io << value
-        else
-          io << '"' << value.gsub(/(["\\])/, "\\\\\\1") << '"'
-        end
-        return
+    private def self.format_parameter(
+      io : IO,
+      name : String,
+      value : String,
+    ) : Nil
+      io << ' '
+      if simple_parameter?(value)
+        io << name << '=' << token_or_quoted(value)
+      else
+        format_rfc2231(
+          io,
+          name,
+          value,
+        )
       end
+    end
+
+    # Short printable ASCII, sent as a token or quoted string.
+    private def self.simple_parameter?(value : String) : Bool
+      value.ascii_only? && value.size <= MAX_PARAMETER_LENGTH && value.each_char.none?(&.ascii_control?)
+    end
+
+    private def self.token_or_quoted(value : String) : String
+      return value if !value.empty? && value.each_char.none? { |char| TSPECIALS.includes?(char) }
+      %("#{value.gsub(/(["\\])/, "\\\\\\1")}")
+    end
+
+    # Writes `name*=utf-8''...`, split into `name*0*=`, `name*1*=`... continuations of at
+    # most `MAX_PARAMETER_LENGTH` characters when long.
+    private def self.format_rfc2231(
+      io : IO,
+      name : String,
+      value : String,
+    ) : Nil
       encoded = "utf-8''" + percent_encode(value)
-      if encoded.size <= 60
-        io << ' ' << name << "*=" << encoded
+      if encoded.size <= MAX_PARAMETER_LENGTH
+        io << name << "*=" << encoded
         return
       end
-      # Split into continuations of at most 60 characters without breaking a %XX escape.
+      continuations(encoded).each_with_index do |chunk, i|
+        io << "; " if i > 0
+        io << name << '*' << i << "*=" << chunk
+      end
+    end
+
+    # Splits a percent-encoded value into chunks without breaking a `%XX` escape.
+    private def self.continuations(encoded : String) : Array(String)
       chunks = [""]
       encoded.scan(/%[0-9A-F]{2}|./) do |match|
-        chunks << "" if chunks[-1].size + match[0].size > 60
+        chunks << "" if chunks[-1].size + match[0].size > MAX_PARAMETER_LENGTH
         chunks[-1] += match[0]
       end
-      chunks.each_with_index do |chunk, i|
-        io << ';' if i > 0
-        io << ' ' << name << '*' << i << "*=" << chunk
-      end
+      chunks
     end
 
     private def self.percent_encode(value : String) : String
       String.build do |io|
         value.each_byte do |byte|
           char = byte.unsafe_chr
-          if char.ascii_alphanumeric? || "!#$&+-.^_`|~".includes?(char)
+          if char.ascii_alphanumeric? || ATTRIBUTE_CHARS.includes?(char)
             io << char
           else
-            io << '%' << Encoding::HEX[byte >> 4] << Encoding::HEX[byte & 0x0F]
+            io << '%'
+            Encoding.write_hex(io, byte)
           end
         end
       end
     end
 
-    private def self.join_rfc2231(segments : Array({Int32, Bool, String}), warnings : Array(String)?) : String
+    # Joins the segments in order and decodes them. The first encoded segment may start
+    # with `charset'language'`.
+    private def self.join_rfc2231(segments : Array(Segment), warnings : Array(String)?) : String
       charset = nil
       bytes = IO::Memory.new
-      segments.sort_by!(&.[0])
-      segments.each do |index, encoded, raw|
-        if encoded
-          if index == 0 && (parts = raw.split('\'', 3)).size == 3
-            charset = parts[0]
-            raw = parts[2]
-          end
-          bytes.write(percent_decode(raw))
-        else
-          bytes << raw
+      segments.sort_by!(&.index).each do |segment|
+        value = segment.value
+        unless segment.encoded
+          bytes << value
+          next
         end
+        if segment.index == 0 && (parts = value.split('\'', 3)).size == 3
+          charset = parts[0]
+          value = parts[2]
+        end
+        bytes.write(percent_decode(value))
       end
-      Charset.decode(bytes.to_slice, charset, warnings)
+      Charset.decode(
+        bytes.to_slice,
+        charset,
+        warnings,
+      )
     end
 
     private def self.percent_decode(raw : String) : Bytes
@@ -237,10 +298,8 @@ module Radbas::Mail::MIME
       bytes = raw.to_slice
       i = 0
       while i < bytes.size
-        high = bytes[i + 1]?.try(&.unsafe_chr.to_i?(16))
-        low = bytes[i + 2]?.try(&.unsafe_chr.to_i?(16))
-        if bytes[i] == '%'.ord && high && low
-          io.write_byte((high * 16 + low).to_u8)
+        if bytes[i] == '%'.ord && (decoded = Encoding.hex_byte(bytes, i + 1))
+          io.write_byte(decoded)
           i += 3
         else
           io.write_byte(bytes[i])

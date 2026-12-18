@@ -39,7 +39,12 @@ describe "build → send → append → parse" do
       fake.send "250 2.0.0 queued"
     end
     smtp = SMTP::Client.new(smtp_server.connection, helo_domain: "client.example.com")
-    smtp.send(from, msg.envelope_recipients, data).response.code.should eq(250)
+    sent = smtp.send(
+      from,
+      msg.envelope_recipients,
+      data,
+    )
+    sent.response.code.should eq(250)
     smtp_server.finish
 
     imap_received = ""
@@ -53,7 +58,11 @@ describe "build → send → append → parse" do
       fake.send "#{tag} OK [APPENDUID 1 42] done"
     end
     imap = IMAP::Client.new(imap_server.connection)
-    uid = imap.append("Sent", data, flags: [IMAP::Flags::SEEN])
+    uid = imap.append(
+      "Sent",
+      data,
+      flags: [IMAP::Flags::SEEN],
+    )
     uid.should_not be_nil
     imap_server.finish
     imap.close

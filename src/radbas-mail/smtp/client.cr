@@ -10,9 +10,17 @@ module Radbas::Mail::SMTP
   # An SMTP submission session (RFC 5321) with STARTTLS, AUTH, SIZE, 8BITMIME and SMTPUTF8.
   #
   # ```
-  # SMTP::Client.open("smtp.example.com", 587, helo_domain: "client.example.com") do |smtp|
+  # SMTP::Client.open(
+  #   "smtp.example.com",
+  #   587,
+  #   helo_domain: "client.example.com",
+  # ) do |smtp|
   #   smtp.authenticate(SASL::Plain.new("john@example.com", "secret"))
-  #   smtp.send("john@example.com", ["jane@example.com"], message_bytes)
+  #   smtp.send(
+  #     "john@example.com",
+  #     ["jane@example.com"],
+  #     message_bytes,
+  #   )
   # end
   # ```
   #
@@ -35,15 +43,30 @@ module Radbas::Mail::SMTP
 
     # Connects, reads the greeting, sends EHLO and, with `TLS::StartTLS`, upgrades the
     # connection and repeats EHLO. `TLS::Implicit` starts TLS right away (RFC 8314).
-    def self.open(host : String, port : Int32, tls : Transport::TLS = Transport::TLS::StartTLS,
-                  helo_domain : String = "localhost",
-                  tls_context : OpenSSL::SSL::Context::Client? = nil,
-                  connect_timeout : Time::Span? = 30.seconds,
-                  read_timeout : Time::Span? = 5.minutes) : Client
-      connection = Transport::Connection.open(host, port, tls: tls, connect_timeout: connect_timeout,
-        read_timeout: read_timeout, tls_context: tls_context)
+    def self.open(
+      host : String,
+      port : Int32,
+      tls : Transport::TLS = Transport::TLS::StartTLS,
+      helo_domain : String = "localhost",
+      tls_context : OpenSSL::SSL::Context::Client? = nil,
+      connect_timeout : Time::Span? = 30.seconds,
+      read_timeout : Time::Span? = 5.minutes,
+    ) : Client
+      connection = Transport::Connection.open(
+        host,
+        port,
+        tls: tls,
+        connect_timeout: connect_timeout,
+        read_timeout: read_timeout,
+        tls_context: tls_context,
+      )
       begin
-        new(connection, helo_domain: helo_domain, tls: tls, tls_context: tls_context)
+        new(
+          connection,
+          helo_domain: helo_domain,
+          tls: tls,
+          tls_context: tls_context,
+        )
       rescue ex
         connection.close
         raise ex
@@ -53,13 +76,25 @@ module Radbas::Mail::SMTP
     # Like `.open`, but yields the client and ends the session after the block, also
     # when it raises: it sends QUIT and closes the connection. QUIT is skipped if the
     # connection is already closed (for example after a `ConnectionError`).
-    def self.open(host : String, port : Int32, tls : Transport::TLS = Transport::TLS::StartTLS,
-                  helo_domain : String = "localhost",
-                  tls_context : OpenSSL::SSL::Context::Client? = nil,
-                  connect_timeout : Time::Span? = 30.seconds,
-                  read_timeout : Time::Span? = 5.minutes, &)
-      client = open(host, port, tls: tls, helo_domain: helo_domain, tls_context: tls_context,
-        connect_timeout: connect_timeout, read_timeout: read_timeout)
+    def self.open(
+      host : String,
+      port : Int32,
+      tls : Transport::TLS = Transport::TLS::StartTLS,
+      helo_domain : String = "localhost",
+      tls_context : OpenSSL::SSL::Context::Client? = nil,
+      connect_timeout : Time::Span? = 30.seconds,
+      read_timeout : Time::Span? = 5.minutes,
+      &
+    )
+      client = open(
+        host,
+        port,
+        tls: tls,
+        helo_domain: helo_domain,
+        tls_context: tls_context,
+        connect_timeout: connect_timeout,
+        read_timeout: read_timeout,
+      )
       begin
         yield client
       ensure
@@ -75,12 +110,13 @@ module Radbas::Mail::SMTP
     # Starts a session on an open connection: reads the greeting and sends EHLO.
     # With `TLS::StartTLS` the connection is upgraded unless it already uses TLS.
     # The caller owns `connection` and closes it if this raises.
-    def initialize(@connection : Transport::Connection, @helo_domain : String = "localhost",
-                   tls : Transport::TLS = Transport::TLS::None,
-                   tls_context : OpenSSL::SSL::Context::Client? = nil)
-      if @helo_domain.empty? || @helo_domain.each_char.any?(&.ascii_whitespace?)
-        raise ArgumentError.new("Invalid helo_domain: #{@helo_domain.inspect}")
-      end
+    def initialize(
+      @connection : Transport::Connection,
+      @helo_domain : String = "localhost",
+      tls : Transport::TLS = Transport::TLS::None,
+      tls_context : OpenSSL::SSL::Context::Client? = nil,
+    )
+      Client.check_helo_domain(@helo_domain)
       @greeting = expect(read_response, 220)
       ehlo
       starttls(tls_context) if tls.start_tls? && !@connection.tls?
@@ -137,13 +173,8 @@ module Radbas::Mail::SMTP
       response = exchange(line, sensitive: !initial.nil?)
 
       while response.code == 334
-        challenge = begin
-          Base64.decode_string(response.lines.first)
-        rescue ex : Base64::Error
-          @connection.close
-          raise ProtocolError.new("Invalid Base64 in AUTH challenge: #{response.lines.first.inspect}", cause: ex)
-        end
-        response = exchange(Base64.strict_encode(mechanism.respond(challenge)), sensitive: true)
+        answer = mechanism.respond(decode_challenge(response))
+        response = exchange(Base64.strict_encode(answer), sensitive: true)
       end
 
       return response if response.code == 235
@@ -172,8 +203,13 @@ module Radbas::Mail::SMTP
     # the transaction is aborted with RSET and `ResponseError` is raised. Raises
     # `ArgumentError` for addresses containing CR, LF, NUL, `<` or `>`, an empty recipient
     # or no recipients.
-    def send(from : String, recipients : Enumerable(String), data : String | Bytes | IO,
-             eight_bit : Bool? = nil, partial : Bool = false) : SendResult
+    def send(
+      from : String,
+      recipients : Enumerable(String),
+      data : String | Bytes | IO,
+      eight_bit : Bool? = nil,
+      partial : Bool = false,
+    ) : SendResult
       check_address(from)
       to = recipients.to_a
       raise ArgumentError.new("No recipients") if to.empty?
@@ -184,7 +220,12 @@ module Radbas::Mail::SMTP
 
       io, size, has_8bit = message_source(data)
       eight_bit = has_8bit if eight_bit.nil?
-      params = mail_params(from, to, size, eight_bit)
+      params = mail_params(
+        from,
+        to,
+        size,
+        eight_bit,
+      )
 
       begin
         expect(exchange("MAIL FROM:<#{from}>#{params}"), 250)
@@ -199,39 +240,6 @@ module Radbas::Mail::SMTP
         abort_transaction
         raise ex
       end
-    end
-
-    # The data as IO, with its size if known and whether it has 8-bit bytes.
-    private def message_source(data : String | Bytes | IO) : {IO, Int32?, Bool}
-      case data
-      in String then {IO::Memory.new(data), data.bytesize, !data.ascii_only?}
-      in Bytes  then {IO::Memory.new(data, false), data.size, data.any? { |byte| byte >= 0x80 }}
-      in IO     then {data, nil, false}
-      end
-    end
-
-    private def mail_params(from : String, to : Array(String), size : Int32?, eight_bit : Bool) : String
-      String.build do |str|
-        str << " SIZE=" << size if size && capability?("SIZE")
-        str << " BODY=8BITMIME" if eight_bit && eight_bit_mime?
-        str << " SMTPUTF8" if smtputf8? && !(from.ascii_only? && to.all?(&.ascii_only?))
-      end
-    end
-
-    # Sends RCPT for every recipient; returns the number accepted and the refused ones.
-    private def send_recipients(to : Array(String)) : {Int32, Hash(String, Response)}
-      rejected = {} of String => Response
-      accepted = 0
-      to.each do |rcpt|
-        response = exchange("RCPT TO:<#{rcpt}>")
-        raise ResponseError.new(response) if response.code == 421
-        if response.code.in?(250, 251)
-          accepted += 1
-        else
-          rejected[rcpt] = response
-        end
-      end
-      {accepted, rejected}
     end
 
     # Aborts the current mail transaction.
@@ -265,6 +273,51 @@ module Radbas::Mail::SMTP
       response = exchange(line)
       raise ResponseError.new(response) if response.code >= 400
       response
+    end
+
+    # Raises `ArgumentError` unless *domain* is a usable EHLO/HELO argument.
+    protected def self.check_helo_domain(domain : String) : Nil
+      return unless domain.empty? || domain.each_char.any?(&.ascii_whitespace?)
+      raise ArgumentError.new("Invalid helo_domain: #{domain.inspect}")
+    end
+
+    # The data as IO, with its size if known and whether it has 8-bit bytes.
+    private def message_source(data : String | Bytes | IO) : {IO, Int32?, Bool}
+      case data
+      in String then {IO::Memory.new(data), data.bytesize, !data.ascii_only?}
+      in Bytes  then {IO::Memory.new(data, false), data.size, data.any? { |byte| byte >= 0x80 }}
+      in IO     then {data, nil, false}
+      end
+    end
+
+    # The MAIL FROM parameters: SIZE, BODY and SMTPUTF8, as supported and needed.
+    private def mail_params(
+      from : String,
+      to : Array(String),
+      size : Int32?,
+      eight_bit : Bool,
+    ) : String
+      String.build do |str|
+        str << " SIZE=" << size if size && capability?("SIZE")
+        str << " BODY=8BITMIME" if eight_bit && eight_bit_mime?
+        str << " SMTPUTF8" if smtputf8? && !(from.ascii_only? && to.all?(&.ascii_only?))
+      end
+    end
+
+    # Sends RCPT for every recipient; returns the number accepted and the refused ones.
+    private def send_recipients(to : Array(String)) : {Int32, Hash(String, Response)}
+      rejected = {} of String => Response
+      accepted = 0
+      to.each do |rcpt|
+        response = exchange("RCPT TO:<#{rcpt}>")
+        raise ResponseError.new(response) if response.code == 421
+        if response.code.in?(250, 251)
+          accepted += 1
+        else
+          rejected[rcpt] = response
+        end
+      end
+      {accepted, rejected}
     end
 
     private def ehlo : Nil
@@ -319,6 +372,14 @@ module Radbas::Mail::SMTP
       # A failure while reading the data leaves the server inside DATA; the session is lost.
       close
       raise ex
+    end
+
+    # The decoded text of a 334 challenge. Invalid Base64 ends the session.
+    private def decode_challenge(response : Response) : String
+      Base64.decode_string(response.lines.first)
+    rescue ex : Base64::Error
+      close
+      raise ProtocolError.new("Invalid Base64 in AUTH challenge: #{response.lines.first.inspect}", cause: ex)
     end
 
     private def abort_transaction : Nil

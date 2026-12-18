@@ -95,7 +95,11 @@ describe Transport::Connection do
     port = server.local_address.port
     server.close
     expect_raises(ConnectionError, /Cannot connect/) do
-      Transport::Connection.open("127.0.0.1", port, connect_timeout: 1.second)
+      Transport::Connection.open(
+        "127.0.0.1",
+        port,
+        connect_timeout: 1.second,
+      )
     end
   end
 end

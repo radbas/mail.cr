@@ -49,9 +49,20 @@ module Radbas::Mail::MIME
 
     # Formats a display name as atoms, a quoted string or encoded words.
     def self.format_phrase(name : String) : String
-      return name if name.each_char.all? { |char| char == ' ' || EncodedWord.atext?(char) } && !name.includes?("=?")
-      return %("#{name.gsub(/(["\\])/, "\\\\\\1")}") if name.ascii_only? && name.each_char.none?(&.ascii_control?)
+      return name if atom_phrase?(name)
+      return %("#{name.gsub(/(["\\])/, "\\\\\\1")}") if quotable_phrase?(name)
       EncodedWord.encode(name, phrase: true)
+    end
+
+    # Words of atext that do not look like encoded words: usable without quoting.
+    private def self.atom_phrase?(name : String) : Bool
+      return false if name.includes?("=?")
+      name.each_char.all? { |char| char == ' ' || EncodedWord.atext?(char) }
+    end
+
+    # Printable ASCII: usable as a quoted string.
+    private def self.quotable_phrase?(name : String) : Bool
+      name.ascii_only? && name.each_char.none?(&.ascii_control?)
     end
 
     # Char-level address list parser; see `Address.parse_list`.

@@ -128,7 +128,8 @@ MIME defines no errors, because it is lenient by design.
 | File | Job |
 |---|---|
 | `encoding.cr` | Base64 (76-character lines) and Quoted-Printable encode/decode |
-| `encoded_word.cr` | RFC 2047 header encode/decode (B/Q); charset conversion with alias table and lossy fallback |
+| `charset.cr` | Charset conversion to UTF-8 with an alias table and a lossy fallback |
+| `encoded_word.cr` | RFC 2047 header encode/decode (B/Q) |
 | `headers.cr` | Ordered, case-insensitive, multi-valued headers; folding/unfolding; parameters with RFC 2231 continuations |
 | `address.cr` | `Address(name, email)`; parse/format address lists, including groups |
 | `part.cr` | `Part`: headers + raw body or children; `content_type`, `charset`, `disposition`, `filename`, `content_id`, `decoded_body : Bytes`, `text : String` |
@@ -167,11 +168,17 @@ MIME defines no errors, because it is lenient by design.
 
 | File | Job |
 |---|---|
-| `parser.cr` | Reads responses from a `Transport::Connection`: atoms, quoted strings, `{n}` literals, NIL, lists. Produces `Response` values (`Tagged`, `Untagged`, `Continuation`). Pure apart from reading. |
+| `response.cr` | Response values (`Tagged`, `Untagged`, `Continuation`, `ResponseCode`) and `CommandError` |
+| `parser.cr` | Reads responses from a `Transport::Connection`: atoms, quoted strings, `{n}` literals, NIL, lists. Pure apart from reading. |
 | `encoder.cr` | Serializes commands and their arguments: quoting, literals (sync `{n}` or `{n+}` with LITERAL+), sequence sets |
 | `utf7.cr` | Modified UTF-7 mailbox name encode/decode |
-| `types.cr` | Plain structs: `Mailbox`, `MailboxStatus`, `Envelope`, `BodyStructure`, `FetchResult`, `SequenceSet`, `Flags`, `Event` |
-| `client.cr` | Session state, tags, command/response correlation, events |
+| `decode.cr` | Lenient helpers that read typed values out of parsed responses |
+| `flags.cr`, `sequence_set.cr` | `Flags`, `StoreMode`; `SequenceSet` |
+| `mailbox.cr`, `mailbox_status.cr` | `Mailbox`, `SpecialUse`; `MailboxStatus`, `QResync` |
+| `envelope.cr`, `body_structure.cr`, `fetch_result.cr` | `Envelope`, `Address`; `BodyStructure`; `FetchResult`, `StoreResult` |
+| `uidplus.cr`, `namespace.cr`, `event.cr` | `CopyUID`, `AppendUID`; `Namespaces`; `Event` and its subtypes |
+| `client.cr` | The public commands |
+| `client/session.cr` | Session setup, the reader fiber, command/response correlation, literals and the IDLE loop |
 
 #### Client API (grouped)
 
@@ -259,7 +266,7 @@ MIME defines no errors, because it is lenient by design.
 1. **Foundation:** `Error`, `Transport::Connection`, `SASL` mechanisms.
 2. **MIME core:** encodings, encoded words, headers, addresses, Part/Message, Builder, Parser.
 3. **SMTP:** response, client, STARTTLS, AUTH, streaming DATA.
-4. **IMAP core:** parser, encoder, UTF-7, types, client with reader fiber and events, base commands, IDLE.
+4. **IMAP core:** parser, encoder, UTF-7, response types, client with reader fiber and events, base commands, IDLE.
 5. **IMAP client-app extensions:** SPECIAL-USE, UIDPLUS, MOVE, ENABLE, ID, NAMESPACE, CONDSTORE/QRESYNC, section/partial/BINARY streaming.
 6. **MIME client helpers:** reply/forward, format=flowed, the malformed corpus and hardening.
 7. **Docs:** README, guides in `guide/`, API docs (`crystal docs`).
